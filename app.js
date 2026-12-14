@@ -433,19 +433,27 @@ function publicClassCard(item) {
     '<div><h3>'+bookingKindLabel(item.kind)+'</h3><p>'+memberCoachLabel(item)+' · '+courts[item.court]+'</p>'+controls+'</div></article>';
 }
 function rentalCreditsContent(member=demoMember) {
-  const credits=state.checkoutOrders
+  const orders=state.checkoutOrders
     .filter(order=>order.member===member&&order.issuedPoints>0)
     .sort((a,b)=>b.createdAt.localeCompare(a.createdAt)||b.confirmedAt.localeCompare(a.confirmedAt));
-  return '<section class="panel"'+(role()==='member'?' id="rental-credit-history"':'')+'><h2>計次券入帳紀錄</h2>'+
-    (credits.length?credits.map(order=>{
-      const purchase=order.createdAt.slice(0,10);
-      const receipt=order.confirmedAt.slice(0,16).replace('T',' ');
-      const expiry=calendarMonthsAfter(order.confirmedAt.slice(0,10),12);
-      const products=order.ids.filter(id=>id.startsWith('rental-')).map(ticketName).join('、');
-      return '<div class="row"><strong>'+products+' · 已入帳 '+order.issuedPoints+' 點</strong>'+
-        '<p>下單日期 '+purchase+' · 訂單 '+order.id.slice(0,8).toUpperCase()+'</p>'+
-        '<p>入帳 '+receipt+' · 方案效期至 '+expiry+'</p></div>';
-    }).join(''):'<p>目前沒有由訂單發放的計次券。</p>')+'</section>';
+  const spent=state.items.filter(item=>item.kind==='場租'&&item.member===member&&
+    (!item.payment||item.payment==='ticket')).reduce((sum,item)=>
+      sum+originalCost(item)-(item.refundedPoints??0),0);
+  const issued=orders.reduce((sum,order)=>sum+order.issuedPoints,0);
+  const unrecorded=state.points[member]+spent-issued;
+  const rows=orders.flatMap(order=>{
+    const purchase=order.createdAt.slice(0,10);
+    const receipt=order.confirmedAt.slice(0,16).replace('T',' ');
+    const expiry=calendarMonthsAfter(order.confirmedAt.slice(0,10),12);
+    return order.ids.filter(id=>id.startsWith('rental-')).map(id=>
+      '<div class="row"><strong>'+ticketName(id)+' · 入帳 '+parseInt(ticketsById.get(id)[2],10)+' 點</strong>'+
+      '<p>下單日期 '+purchase+' · 訂單 '+order.id.slice(0,8).toUpperCase()+'</p>'+
+      '<p>入帳 '+receipt+' · 方案效期至 '+expiry+'</p></div>');
+  });
+  if(unrecorded>0) rows.push('<div class="row"><strong>原有或人工補入點數 · '+unrecorded+' 點</strong>'+
+    '<p>無對應的購買訂單。</p></div>');
+  return '<section class="panel"'+(role()==='member'?' id="rental-credit-history"':'')+'><h2>計次券購買與入帳紀錄</h2>'+
+    (rows.join('')||'<p>目前沒有計次券入帳紀錄。</p>')+'</section>';
 }
 let accountSection='';
 function accountDashboard() {
