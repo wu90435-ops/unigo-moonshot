@@ -1,5 +1,6 @@
 import argparse
 from calendar import monthrange
+from contextlib import closing, contextmanager
 import json
 import os
 import sqlite3
@@ -235,6 +236,20 @@ def validate_schedule(items, existing_items):
     return all(item["id"] in ids or not item.get("flexEnrollments") for item in existing_items)
 
 
+@contextmanager
+def booking_store(database, database_url=None, write=False):
+    if database_url:
+        import psycopg
+
+        with psycopg.connect(database_url, connect_timeout=5, prepare_threshold=None) as db:
+            yield db, "unigo_demo.state", "%s", " for update" if write else ""
+    else:
+        with closing(sqlite3.connect(database)) as db, db:
+            if write:
+                db.execute("begin immediate")
+            yield db, "demo", "?", ""
+
+
 class Handler(BaseHTTPRequestHandler):
     def response(self, status, body, content_type):
         self.send_response(status)
@@ -246,13 +261,30 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def reply(self, status, payload):
-        self.response(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json")
+        return self.response(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json")
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        downloads = {
+            "/downloads/unigo-moonshot.zip": "UNIGO_DOWNLOAD_ARCHIVE",
+            "/downloads/unigo-vercel.zip": "UNIGO_VERCEL_ARCHIVE",
+        }
+        if path in downloads:
+            archive = os.environ.get(downloads[path])
+            if not archive or not Path(archive).is_file():
+                return self.send_error(404)
+            body = Path(archive).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{Path(path).name}"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/state":
-            with sqlite3.connect(self.server.database) as db:
-                version, data = db.execute("select version, data from demo where id=1").fetchone()
+            with booking_store(self.server.database, getattr(self.server, "database_url", None)) as (db, table, _, _):
+                version, data = db.execute(f"select version, data from {table} where id=1").fetchone()
             return self.reply(200, {"version": version, "state": json.loads(data)})
         if path in ASSETS:
             file, content_type = ASSETS[path]
@@ -269,9 +301,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
         except (ValueError, RecursionError):
             return self.reply(400, {"error": "無法讀取試用資料。"})
-        with sqlite3.connect(self.server.database) as db:
-            db.execute("begin immediate")
-            version, data = db.execute("select version, data from demo where id=1").fetchone()
+        with booking_store(self.server.database, getattr(self.server, "database_url", None), write=True) as store:
+            db, table, placeholder, lock = store
+            version, data = db.execute(f"select version, data from {table} where id=1{lock}").fetchone()
             state = json.loads(data)
             if self.path == "/api/state":
                 if body.get("version") != version:
@@ -420,7 +452,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.reply(404, {"error": "查無功能。"})
             version += 1
-            db.execute("update demo set version=?, data=? where id=1",
+            db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
                        (version, json.dumps(state, ensure_ascii=False)))
             db.commit()
         self.reply(200, {"version": version, "state": state})
