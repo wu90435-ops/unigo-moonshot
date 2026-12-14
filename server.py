@@ -21,6 +21,7 @@ TOP_UP_PLANS = {
     "top-up-gold": (50000, 7500, 18), "top-up-black": (160000, 40000, 18),
 }
 TOP_UP_RATES = {"top-up-silver": 800, "top-up-platinum": 700, "top-up-gold": 600, "top-up-black": 500}
+PRIVATE_LESSON_TERMS_VERSION = "private-lessons-v1"
 PRICES = {
     "private-cong": 30000, "private-zhen": 26000, "pair-cong": 36000, "pair-zhen": 32000,
     "adult-group": 10000, "flex-20": 3000, "flex-40": 5000, "flex-60": 7200,
@@ -393,11 +394,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "訂單編號無效。"})
                 if any(order["id"] == order_id for order in state["checkoutOrders"]):
                     return self.reply(200, {"version": version, "state": state})
-                state["checkoutOrders"].append({
-                    "id": order_id, "ids": ids, "member": member,
-                    "total": sum(PRICES[item] for item in ids),
-                    "createdAt": datetime.now(TAIPEI).isoformat(timespec="seconds"),
-                })
+                needs_consent = any(item.startswith(("private-", "pair-")) for item in ids)
+                if needs_consent and body.get("termsVersion") != PRIVATE_LESSON_TERMS_VERSION:
+                    return self.reply(400, {"error": "請先閱讀並同意一對一、一對二課程使用須知。"})
+                created_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
+                order = {"id": order_id, "ids": ids, "member": member,
+                         "total": sum(PRICES[item] for item in ids), "createdAt": created_at}
+                if needs_consent:
+                    order.update(termsVersion=PRIVATE_LESSON_TERMS_VERSION, termsAcceptedAt=created_at)
+                state["checkoutOrders"].append(order)
             elif self.path == "/api/orders/confirm":
                 order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
                 if order is None:
