@@ -539,10 +539,18 @@ function renderMember() {
   front.innerHTML='<p class="member-feedback" role="status">'+memberMessage+'</p>'+reminder+content;
 }
 document.addEventListener('click',async event=>{
-  if(role()!=='member'||pending||revision<0) return;
+  if(role()!=='member') return;
   const button=event.target.closest('button');
   if(!button) return;
   const {memberPage:page,bookingMode,register,cartAdd,cartRemove,checkout,demoLogin,demoLogout,flexBook,flexCancel,accountSection:nextSection}=button.dataset;
+  if(flexBook||flexCancel||checkout!==undefined) {
+    if(pending) return;
+    if(revision<0) {
+      memberMessage='目前無法連線到預約資料庫，請稍後再試。';
+      renderMember();
+      return;
+    }
+  }
   memberMessage='';
   if(flexBook||flexCancel) {
     if(!memberSignedIn) return;

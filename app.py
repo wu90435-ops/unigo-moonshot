@@ -55,5 +55,16 @@ def api(operation):
                     db.execute(f"insert into {table} values (1, 0, {placeholder}) on conflict do nothing",
                                (json.dumps(seed(), ensure_ascii=False),))
         return handler.do_GET() if request.method == "GET" else handler.do_POST()
-    except DatabaseError:
+    except DatabaseError as error:
+        detail = str(error).lower()
+        reason = next((label for marker, label in (
+            ("password authentication failed", "invalid_password"),
+            ("tenant or user not found", "invalid_pooler_user"),
+            ("timeout", "connection_timeout"),
+            ("network is unreachable", "network_unreachable"),
+            ("could not translate host name", "invalid_hostname"),
+            ("invalid connection option", "invalid_connection_string"),
+            ("invalid percent", "invalid_connection_string"),
+        ) if marker in detail), "database_error")
+        app.logger.error("UNIGO database: %s (SQLSTATE %s)", reason, error.sqlstate or "unavailable")
         return handler.reply(503, {"error": "試用資料庫無法連線或尚未初始化。"})
