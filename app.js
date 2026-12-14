@@ -1058,7 +1058,9 @@ function deskFlexBookingForm(item) {
 function groupCancellationControls(item) {
   const leave=item.students?.length?'<form class="group-leave" data-class-id="'+item.id+'">'+
     select('請假學員','member',[['','請選擇學員',true],...item.students.map(id=>[id,members[id]])],'')+
-    '<button type="submit">登記當天請假</button></form>':'';
+    (item.kind==='團體課'?select('堂數處理','chargeLesson',[
+      ['','請選擇是否扣堂',true],['yes','扣 1 堂'],['no','不扣堂']
+    ],''):'')+'<button type="submit">登記當天請假</button></form>':'';
   const cancel=item.kind==='彈性團班'?'<button type="button" data-cancel-group="'+item.id+'">未成班 · 取消整堂</button>':'';
   return leave+cancel;
 }
@@ -1071,8 +1073,14 @@ get('schedule').addEventListener('submit',async event=>{
   if(pending||revision<0||(mode!=='desk'&&!(leave&&mode==='coach'))) return;
   const member=form.elements.member.value;
   if(!member) return announce('請先選擇學員。');
-  if(leave&&!window.confirm('確認為 '+members[member]+' 登記當天請假？未滿 24 小時將依課程規則扣點或扣堂。')) return;
-  const ok=await sharedAction(leave?'/api/classes/leave':'/api/flex/book',{id:form.dataset.classId,member:Number(member)});
+  const decision=form.elements.chargeLesson?.value;
+  if(decision==='') return announce('請選擇是否扣 1 堂。');
+  const chargeLesson=decision===undefined?undefined:decision==='yes';
+  const details=decision===undefined?'彈性團班將依 24 小時規則處理點數。':chargeLesson?'會扣 1 堂。':'本次不扣堂。';
+  if(leave&&!window.confirm('確認為 '+members[member]+' 登記當天請假？'+details)) return;
+  const ok=await sharedAction(leave?'/api/classes/leave':'/api/flex/book',{
+    id:form.dataset.classId,member:Number(member),chargeLesson
+  });
   if(ok) announce(leave?'已為 '+members[member]+' 登記當天請假。':'已為 '+members[member]+' 代訂彈性團班。');
 });
 get('schedule').addEventListener('click',async event=>{

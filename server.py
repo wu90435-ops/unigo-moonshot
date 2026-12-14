@@ -96,13 +96,15 @@ def group_cancellation(state, path, body):
         return flex_action(state, "/api/flex/cancel", body)
     if member not in item.get("students", []):
         return 200, None
-    late = start - now < timedelta(hours=24)
-    if late and state["lessons"][member] < 1:
+    charge = body.get("chargeLesson")
+    if type(charge) is not bool:
+        return 400, "請選擇是否扣 1 堂。"
+    if charge and state["lessons"][member] < 1:
         return 409, "學員堂數不足，請先處理課卡餘額再登記請假。"
     item["students"].remove(member)
-    state["lessons"][member] -= int(late)
+    state["lessons"][member] -= int(charge)
     item.setdefault("groupAbsences", []).append({
-        "member": member, "cancelledAt": now.isoformat(timespec="seconds"), "chargedLessons": int(late)
+        "member": member, "cancelledAt": now.isoformat(timespec="seconds"), "chargedLessons": int(charge)
     })
     return 200, None
 
