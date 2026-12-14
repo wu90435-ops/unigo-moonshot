@@ -63,6 +63,7 @@ let demoMember=Number(sessionStorage.getItem('unigo-member')||0);
 let memberSignedIn=sessionStorage.getItem('unigo-signed-in')==='true';
 let cart=JSON.parse(sessionStorage.getItem('unigo-cart')||'[]');
 let orderDraft;
+let submittedOrderId;
 function receive(payload) {
   if(payload.version<revision) return false;
   const changed=revision!==payload.version;
@@ -302,7 +303,12 @@ function checkoutPaymentDetails() {
 function cartContent() {
   const total=cart.reduce((sum,id)=>sum+(ticketsById.get(id)?.[5]||0),0);
   const canCheckout=cart.every(id=>ticketsById.has(id));
-  return '<section class="panel"><h2>結帳明細</h2>'+
+  const submitted=state.checkoutOrders.find(order=>order.id===submittedOrderId&&order.member===demoMember);
+  const receipt=submitted?'<section class="panel" id="checkout-receipt" tabindex="-1">'+
+    '<h2>訂單已送出</h2><p>訂單 '+submitted.id.slice(0,8).toUpperCase()+' · '+money(submitted.total)+
+    ' · '+(submitted.confirmedAt?orderStatus(submitted):'待確認付款')+'</p>'+
+    (submitted.confirmedAt?'':'<a href="#submitted-order">查看付款方式</a>')+'</section>':'';
+  return receipt+'<section class="panel"><h2>結帳明細</h2>'+
     (cart.length?cart.map(id=>'<div class="cart-row"><strong>'+ticketName(id)+'</strong><div>'+
       (ticketsById.has(id)?money(ticketsById.get(id)[5]):'舊版票券，請重新選購')+
       ' <button type="button" data-cart-remove="'+id+'">移除</button></div></div>').join('')+
@@ -310,7 +316,7 @@ function cartContent() {
       '<p>購物車目前是空的。</p>'+memberAction('查看票卡','tickets'))+'</section>'+
     (state.checkoutOrders.some(order=>order.member===demoMember)?'<section class="panel"><h2>試用訂單</h2>'+state.checkoutOrders.filter(order=>order.member===demoMember).reverse().map(order=>{
       const ids=Array.isArray(order)?order:order.ids;
-      return '<div class="row"><p>'+ids.map(ticketName).join('、')+
+      return '<div class="row"'+(order.id===submittedOrderId&&submitted?' id="submitted-order"':'')+'><p>'+ids.map(ticketName).join('、')+
         (Array.isArray(order)?'':' · '+money(order.total))+' · '+(order.confirmedAt?orderStatus(order):'待確認付款')+'</p>'+
         (order.confirmedAt?'<p>'+paymentSummary(order)+'</p>':
           checkoutPaymentDetails())+'</div>';
@@ -583,10 +589,13 @@ document.addEventListener('click',async event=>{
   } else if(cartRemove) cart=cart.filter(id=>id!==cartRemove);
   else if(checkout!==undefined&&cart.length&&cart.every(id=>ticketsById.has(id))) {
     orderDraft ??= crypto.randomUUID();
+    button.disabled=true;
+    button.textContent='訂單送出中…';
     if(!await sharedAction('/api/orders',{id:orderDraft,ids:cart,member:demoMember})) return;
+    submittedOrderId=orderDraft;
     orderDraft=undefined;
     cart=[];
-    memberMessage='試用訂單已送出，請依下方說明付款。';
+    memberPage='cart';
   } else if(demoLogin!==undefined) memberSignedIn=true;
   else if(demoLogout!==undefined) {memberSignedIn=false; accountSection='';}
   else return;
@@ -595,7 +604,10 @@ document.addEventListener('click',async event=>{
   announce('');
   refresh();
   if(button.hasAttribute('data-show-memberships')) get('ticket-memberships').scrollIntoView();
-  else if(page||cartAdd) window.scrollTo(0,0);
+  else if(checkout!==undefined) {
+    get('checkout-receipt')?.focus({preventScroll:true});
+    get('checkout-receipt')?.scrollIntoView({block:'start'});
+  } else if(page||cartAdd) window.scrollTo(0,0);
 });
 get('member-front').addEventListener('change',event=>{
   if(event.target.id!=='class-date'||!event.target.value) return;
