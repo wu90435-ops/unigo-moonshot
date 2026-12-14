@@ -64,7 +64,7 @@ let memberSignedIn=sessionStorage.getItem('unigo-signed-in')==='true';
 let cart=JSON.parse(sessionStorage.getItem('unigo-cart')||'[]');
 let orderDraft;
 let submittedOrderId;
-let privateTermsAccepted=false;
+const acceptedCheckoutTerms=new Set();
 function receive(payload) {
   if(payload.version<revision) return false;
   const changed=revision!==payload.version;
@@ -200,17 +200,20 @@ const privateLessonTerms =
   '<li>最終退款金額以實際計算結果為準，並依相關法令規定辦理。</li></ul>'+
   '<p>退費計算公式</p><p><strong>（原購買金額－已使用堂數 × 單堂原價）× 80%</strong></p></details>'+
   '<p>以上規定是為了讓課程安排及雙方權益更加明確，感謝您的理解與配合。</p>';
+const adultGroupTermsVersion='adult-group-v1';
 const adultGroupTerms =
-  '<details class="ticket-rule"><summary>課程規定</summary><ul>'+
-  '<li>自首次上課當週起算，須於84天內完成所有課程。</li>'+
+  '<details class="ticket-rule"><summary>課程使用期限</summary><ul>'+
+  '<li>自首次上課當週起算，須於12週內完成所有課程。</li>'+
   '<li>每堂課1小時，請依約定時段上課。</li>'+
-  '</ul></details><details class="ticket-rule"><summary>請假與取消規定</summary><ul>'+
+  '<li>逾期未使用之課程，依雙方約定及相關法規辦理。</li>'+
+  '</ul></details><details class="ticket-rule"><summary>請假及取消規定</summary><ul>'+
   '<li>如需請假，請至少於上課前24小時告知。</li>'+
   '<li>若於上課當天取消、臨時請假或未出席，將視同已使用一次課程，並扣除一堂課程堂數。</li>'+
   '<li>個別學員請假時，團班照常上課，教練會依各學員的進度安排教學。</li>'+
   '<li>如遇不可抗力或特殊情況，將由雙方另行協調。</li>'+
   '</ul></details><details class="ticket-rule"><summary>退費規定</summary><ul>'+
-  '<li>開課後，因個人因素退出，恕不退費。</li></ul></details>';
+  '<li>開課後，因個人因素退出，恕不退費。</li></ul></details>'+
+  '<p>以上規定是為了讓課程安排及雙方權益更加明確，感謝您的理解與配合。</p>';
 const flexibleGroupTerms =
   '<details class="ticket-rule"><summary>課程規定</summary><ul>'+
   '<li>課程採彈性預約制，不綁定固定班別及上課時間。</li>'+
@@ -307,13 +310,21 @@ function checkoutPaymentDetails() {
     '<div><dt>現金</dt><dd>請到現場櫃檯付款，並告知會員姓名及訂單。</dd></div></dl>'+
     '<p class="hint">櫃檯確認收款並發放後，可到「我的帳戶」查看課卡、點數或球位方案。</p></div>';
 }
+function checkoutTerms() {
+  const sections=[];
+  if(needsPrivateTerms(cart)) sections.push([privateLessonTermsVersion,'個人課使用須知',privateLessonTerms]);
+  if(cart.includes('adult-group')) sections.push([adultGroupTermsVersion,'成人團班課程使用須知',adultGroupTerms]);
+  return sections;
+}
+const allCheckoutTermsAccepted=()=>checkoutTerms().every(([version])=>acceptedCheckoutTerms.has(version));
 function cartContent() {
   const total=cart.reduce((sum,id)=>sum+(ticketsById.get(id)?.[5]||0),0);
   const canCheckout=cart.every(id=>ticketsById.has(id));
-  const needsConsent=needsPrivateTerms(cart);
-  const agreement=needsConsent?'<section class="checkout-terms"><h3>個人課使用須知</h3>'+
-    privateLessonTerms+'<p><label><input type="checkbox" id="private-terms-accepted" style="width:auto"'+
-    (privateTermsAccepted?' checked':'')+'> 我已閱讀並同意個人課使用須知</label></p></section>':'';
+  const agreement=checkoutTerms().map(([version,title,terms])=>
+    '<section class="checkout-terms"><h3>'+title+'</h3>'+terms+
+    '<p><label><input type="checkbox" data-checkout-terms="'+version+'" style="width:auto"'+
+    (acceptedCheckoutTerms.has(version)?' checked':'')+'> 我已閱讀並同意'+title+'</label></p></section>'
+  ).join('');
   const submitted=state.checkoutOrders.find(order=>order.id===submittedOrderId&&order.member===demoMember);
   const receipt=submitted?'<section class="panel" id="checkout-receipt" tabindex="-1">'+
     '<h2>訂單已送出</h2><p>訂單 '+submitted.id.slice(0,8).toUpperCase()+' · '+money(submitted.total)+
@@ -324,7 +335,7 @@ function cartContent() {
       (ticketsById.has(id)?money(ticketsById.get(id)[5]):'舊版票券，請重新選購')+
       ' <button type="button" data-cart-remove="'+id+'">移除</button></div></div>').join('')+
       (canCheckout?'<p><strong>合計 '+money(total)+'</strong></p>'+checkoutPaymentDetails()+agreement+'<button type="button" class="primary" data-checkout'+
-        (needsConsent&&!privateTermsAccepted?' disabled':'')+'>送出試用訂單</button>':''):
+        (!allCheckoutTermsAccepted()?' disabled':'')+'>送出試用訂單</button>':''):
       '<p>購物車目前是空的。</p>'+memberAction('查看票卡','tickets'))+'</section>'+
     (state.checkoutOrders.some(order=>order.member===demoMember)?'<section class="panel"><h2>試用訂單</h2>'+state.checkoutOrders.filter(order=>order.member===demoMember).reverse().map(order=>{
       const ids=Array.isArray(order)?order:order.ids;
@@ -611,7 +622,7 @@ document.addEventListener('click',async event=>{
     if(pending) return;
     if(!cart.includes(cartAdd)) {
       cart.push(cartAdd);
-      privateTermsAccepted=false;
+      acceptedCheckoutTerms.clear();
       orderDraft=undefined;
     }
     memberPage='cart';
@@ -619,20 +630,21 @@ document.addEventListener('click',async event=>{
   } else if(cartRemove) {
     if(pending) return;
     cart=cart.filter(id=>id!==cartRemove);
-    privateTermsAccepted=false;
+    acceptedCheckoutTerms.clear();
     orderDraft=undefined;
   }
   else if(checkout!==undefined&&cart.length&&cart.every(id=>ticketsById.has(id))) {
-    const termsVersion=needsPrivateTerms(cart)&&privateTermsAccepted?privateLessonTermsVersion:undefined;
-    if(needsPrivateTerms(cart)&&!termsVersion) return;
+    if(!allCheckoutTermsAccepted()) return;
+    const termsVersion=needsPrivateTerms(cart)?privateLessonTermsVersion:undefined;
+    const adultTermsVersion=cart.includes('adult-group')?adultGroupTermsVersion:undefined;
     orderDraft ??= crypto.randomUUID();
     button.disabled=true;
     button.textContent='訂單送出中…';
-    if(!await sharedAction('/api/orders',{id:orderDraft,ids:cart,member:demoMember,termsVersion})) return;
+    if(!await sharedAction('/api/orders',{id:orderDraft,ids:cart,member:demoMember,termsVersion,adultTermsVersion})) return;
     submittedOrderId=orderDraft;
     orderDraft=undefined;
     cart=[];
-    privateTermsAccepted=false;
+    acceptedCheckoutTerms.clear();
     memberPage='cart';
   } else if(demoLogin!==undefined) memberSignedIn=true;
   else if(demoLogout!==undefined) {memberSignedIn=false; accountSection='';}
@@ -648,10 +660,12 @@ document.addEventListener('click',async event=>{
   } else if(page||cartAdd) window.scrollTo(0,0);
 });
 get('member-front').addEventListener('change',event=>{
-  if(event.target.id==='private-terms-accepted') {
-    privateTermsAccepted=event.target.checked;
+  const termsVersion=event.target.dataset.checkoutTerms;
+  if(termsVersion) {
+    if(event.target.checked) acceptedCheckoutTerms.add(termsVersion);
+    else acceptedCheckoutTerms.delete(termsVersion);
     const submit=get('member-front').querySelector('[data-checkout]');
-    if(submit) submit.disabled=pending||!privateTermsAccepted;
+    if(submit) submit.disabled=pending||!allCheckoutTermsAccepted();
     return;
   }
   if(event.target.id!=='class-date'||!event.target.value) return;
@@ -1268,7 +1282,7 @@ get('demo-member').onchange=event=>{
   accountSection='';
   sessionStorage.setItem('unigo-member',String(demoMember));
   cart=[];
-  privateTermsAccepted=false;
+  acceptedCheckoutTerms.clear();
   sessionStorage.removeItem('unigo-cart');
   orderDraft=undefined;
   refresh();
