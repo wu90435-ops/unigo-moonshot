@@ -1,0 +1,439 @@
+import argparse
+from calendar import monthrange
+import json
+import os
+import sqlite3
+import uuid
+from datetime import date, datetime, time, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+TAIPEI = timezone(timedelta(hours=8))
+RENTAL_PACKS = {"rental-20": (20, 16000), "rental-40": (40, 30000),
+                "rental-60": (60, 42000), "rental-100": (100, 60000)}
+COURSE_LESSONS = {"private-cong": 10, "private-zhen": 10, "pair-cong": 10, "pair-zhen": 10, "adult-group": 10}
+COURSE_POINTS = {"flex-20": 20, "flex-40": 40, "flex-60": 60, "flex-100": 100}
+FLEX_DAYS = {"flex-20": 30, "flex-40": 60, "flex-60": 90, "flex-100": 120}
+TOP_UP_PLANS = {
+    "top-up-silver": (15000, 750, 3), "top-up-platinum": (28000, 2800, 6),
+    "top-up-gold": (50000, 7500, 18), "top-up-black": (160000, 40000, 18),
+}
+TOP_UP_RATES = {"top-up-silver": 800, "top-up-platinum": 700, "top-up-gold": 600, "top-up-black": 500}
+PRICES = {
+    "private-cong": 30000, "private-zhen": 26000, "pair-cong": 36000, "pair-zhen": 32000,
+    "adult-group": 10000, "flex-20": 3000, "flex-40": 5000, "flex-60": 7200,
+    "flex-100": 11500, "monthly-6": 4280, "quarterly-8": 12000, "monthly-10": 45600,
+    **{key: points for key, (points, _, _) in TOP_UP_PLANS.items()},
+    **{key: price for key, (_, price) in RENTAL_PACKS.items()},
+}
+ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/style.css": ("style.css", "text/css")}
+
+
+def seed():
+    today = datetime.now(TAIPEI).date()
+    demo = today + timedelta(days=2)
+    if demo.weekday() == 6:
+        demo += timedelta(days=1)
+    start = 11 if demo.weekday() == 5 else 13
+    return {
+        "points": [5, 4, 3], "lessons": [8, 6, 5], "availability": {},
+        "memberships": {}, "planPoints": {}, "checkoutOrders": [],
+        "items": [
+            {"id": "class-demo", "kind": "團體課", "date": demo.isoformat(), "court": 3,
+             "start": start, "end": start + 1, "coach": 0, "students": [0, 1, 2]},
+            {"id": "finished-demo", "kind": "一對二", "date": (today - timedelta(days=3)).isoformat(),
+             "court": 0, "start": 14, "end": 15, "coach": 0, "students": [0, 1]},
+        ],
+    }
+
+
+def safe_strings(value):
+    if isinstance(value, str):
+        return not any(char in value for char in '<>&"\'')
+    if isinstance(value, list):
+        return all(map(safe_strings, value))
+    if isinstance(value, dict):
+        return all(safe_strings(key) and safe_strings(item) for key, item in value.items())
+    return True
+
+
+def flex_action(state, path, body):
+    member = body.get("member")
+    if type(member) is not int or not 0 <= member < 3:
+        return 400, "請選擇會員。"
+    item = next((entry for entry in state["items"] if entry["id"] == body.get("id")), None)
+    if not item or item.get("kind") != "彈性團班" or item.get("cancelledAt"):
+        return 404, "這堂彈性團班目前無法預約。"
+    day = date.fromisoformat(item["date"])
+    start = datetime.combine(day, time(), TAIPEI) + timedelta(hours=item["start"])
+    now = datetime.now(TAIPEI)
+    if start <= now:
+        return 409, "課程已開始。"
+    roster = item.setdefault("students", [])
+    enrollments = item.setdefault("flexEnrollments", [])
+    balance = state.setdefault("flexPoints", [0, 0, 0])
+    if path == "/api/flex/cancel":
+        enrollment = next((entry for entry in reversed(enrollments)
+                           if entry["member"] == member and not entry.get("cancelledAt")), None)
+        if not enrollment:
+            return 200, None
+        returned = 9 if start - now >= timedelta(hours=24) else 0
+        enrollment.update(cancelledAt=now.isoformat(timespec="seconds"), returnedPoints=returned)
+        roster.remove(member)
+        balance[member] += returned
+        return 200, None
+    if member in roster:
+        return 200, None
+    if len(roster) >= min(item["capacity"], 4):
+        return 409, "名額已滿。"
+    spent = {}
+    for session in state["items"]:
+        for entry in session.get("flexEnrollments", []):
+            if entry["member"] == member and not entry.get("returnedPoints"):
+                for order_id, product, amount in entry["allocations"]:
+                    key = (order_id, product)
+                    spent[key] = spent.get(key, 0) + amount
+    lots = []
+    for order in state["checkoutOrders"]:
+        if order["member"] != member or not order.get("courseIssuedAt"):
+            continue
+        paid = date.fromisoformat(order["confirmedAt"][:10])
+        for product in order["ids"]:
+            if product in FLEX_DAYS:
+                expiry = paid + timedelta(days=FLEX_DAYS[product]-1)
+                key = (order["id"], product)
+                if paid <= day <= expiry:
+                    lots.append((expiry, key, COURSE_POINTS[product] - spent.get(key, 0)))
+    needed = 9
+    allocations = []
+    for _, (order_id, product), available in sorted(lots):
+        use = min(needed, max(available, 0))
+        if use:
+            allocations.append([order_id, product, use])
+            needed -= use
+        if not needed:
+            break
+    if needed or balance[member] < 9:
+        return 409, "上課當日有效的彈性團班點數不足 9 點。"
+    roster.append(member)
+    balance[member] -= 9
+    enrollments.append({"member": member, "allocations": allocations,
+                        "bookedAt": now.isoformat(timespec="seconds")})
+    return 200, None
+
+
+def validate_top_up_bookings(items, state):
+    credits = {
+        (order["member"], f'top-up:{order["id"]}:{credit["product"]}'): credit
+        for order in state["checkoutOrders"] for credit in order.get("topUpCredits", [])
+    }
+    old_items = {item["id"]: item for item in state["items"]}
+    new_items = {item["id"]: item for item in items}
+    used = {}
+    now = datetime.now(TAIPEI)
+    today = now.date().isoformat()
+    hour = now.hour + now.minute / 60 + now.second / 3600
+    for item_id, old in old_items.items():
+        if str(old.get("payment", "")).startswith("top-up:") and (
+                old.get("cancelledAt") or old["date"] < today
+                or (old["date"] == today and old["start"] <= hour)):
+            if new_items.get(item_id) != old:
+                return False
+    for item in items:
+        payment = item.get("payment")
+        if not isinstance(payment, str) or not payment.startswith("top-up:"):
+            continue
+        member = item.get("member")
+        if type(member) is not int:
+            return False
+        key = member, payment
+        credit = credits.get(key)
+        duration = item["end"] - item["start"]
+        if (not credit or item.get("kind") != "場租" or item["court"] >= 2
+                or not float(duration).is_integer()
+                or not credit["from"] <= item["date"] <= credit["until"]
+                or item.get("cost") != TOP_UP_RATES[credit["product"]] * duration):
+            return False
+        old = old_items.get(item["id"])
+        if item != old and (today > credit["until"] or item["date"] < today
+                            or (item["date"] == today and item["start"] <= hour)):
+            return False
+        refund = item.get("refundedPoints", 0)
+        if item.get("cancelledAt") and item != old:
+            expected = item["cost"] if today < item["date"] else item["cost"] * 7 // 10
+            if not old or old.get("cancelledAt") or old != {
+                    key: value for key, value in item.items() if key not in ("cancelledAt", "refundedPoints")
+            } or refund != expected or item["cancelledAt"][:10] != today:
+                return False
+        elif not item.get("cancelledAt") and refund:
+            return False
+        used[key] = used.get(key, 0) + item["cost"] - refund
+        if used[key] > credit["points"] + credit["bonus"]:
+            return False
+    return True
+
+
+def validate_schedule(items, existing_items):
+    existing_by_id = {item["id"]: item for item in existing_items}
+    class_kinds = ("一對一", "一對二", "團體課", "彈性團班")
+    ids = set()
+    for i, item in enumerate(items):
+        if (not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or item["id"] in ids or type(item.get("court")) is not int
+                or not 0 <= item["court"] < 5 or not isinstance(item.get("date"), str)
+                or any(type(item.get(key)) not in (int, float) for key in ("start", "end"))
+                or not 0 <= item["start"] < item["end"] <= 24):
+            return False
+        previous = existing_by_id.get(item["id"], {})
+        if item.get("flexEnrollments", []) != previous.get("flexEnrollments", []):
+            return False
+        if item.get("kind") == "彈性團班":
+            capacity = item.get("capacity")
+            roster = item.get("students")
+            if (type(capacity) is not int or not 1 <= capacity <= 100
+                    or (capacity > 4 and capacity != previous.get("capacity"))
+                    or not isinstance(roster, list)
+                    or roster != previous.get("students", []) or len(roster) > capacity):
+                return False
+            try:
+                date.fromisoformat(item["date"])
+            except ValueError:
+                return False
+        if previous.get("flexEnrollments") and (
+                item.get("kind") != "彈性團班" or item.get("cancelledAt")
+                or any(item[key] != previous[key] for key in ("date", "start", "end"))):
+            return False
+        if item.get("kind") in class_kinds and item["end"] - item["start"] not in (1, 2):
+            previous = existing_by_id.get(item["id"])
+            if (not previous or previous.get("kind") != item["kind"]
+                    or previous["end"] - previous["start"] != item["end"] - item["start"]):
+                return False
+        ids.add(item["id"])
+        if item.get("cancelledAt"):
+            continue
+        for other in items[:i]:
+            if other.get("cancelledAt"):
+                continue
+            same_resource = item["court"] == other["court"] or (
+                item.get("coach") is not None and item.get("coach") == other.get("coach"))
+            if not (same_resource and item["date"] == other["date"]
+                    and item["start"] < other["end"] and item["end"] > other["start"]):
+                continue
+            if "暫停自助預約" in (item.get("kind"), other.get("kind")):
+                pause, booking = (item, other) if item.get("kind") == "暫停自助預約" else (other, item)
+                if booking.get("kind") == "暫停自助預約":
+                    return False
+                # New pauses preserve existing bookings. Only new or moved self-bookings are rejected.
+                if booking.get("bookingSource") == "member" and booking.get("kind") == "場租":
+                    previous_booking = existing_by_id.get(booking["id"], {})
+                    if any(booking[key] != previous_booking.get(key) for key in ("date", "court", "start", "end")):
+                        return False
+                continue
+            return False
+    return all(item["id"] in ids or not item.get("flexEnrollments") for item in existing_items)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def response(self, status, body, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type + "; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def reply(self, status, payload):
+        self.response(status, json.dumps(payload, ensure_ascii=False).encode(), "application/json")
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/api/state":
+            with sqlite3.connect(self.server.database) as db:
+                version, data = db.execute("select version, data from demo where id=1").fetchone()
+            return self.reply(200, {"version": version, "state": json.loads(data)})
+        if path in ASSETS:
+            file, content_type = ASSETS[path]
+            return self.response(200, (ROOT / file).read_bytes(), content_type)
+        self.send_error(404)
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= 500000:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            if not isinstance(body, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            return self.reply(400, {"error": "無法讀取試用資料。"})
+        with sqlite3.connect(self.server.database) as db:
+            db.execute("begin immediate")
+            version, data = db.execute("select version, data from demo where id=1").fetchone()
+            state = json.loads(data)
+            if self.path == "/api/state":
+                if body.get("version") != version:
+                    return self.reply(409, {"version": version, "state": state,
+                                            "error": "資料已更新，請確認最新時段後再試一次。"})
+                incoming = body.get("state")
+                keys = ("points", "lessons", "items", "availability", "memberships", "planPoints")
+                if (not isinstance(incoming, dict) or any(key not in incoming for key in keys)
+                        or not safe_strings(incoming)
+                        or any(not isinstance(incoming[key], list) or len(incoming[key]) != 3
+                               or any(type(n) is not int or n < 0 for n in incoming[key])
+                               for key in ("points", "lessons"))
+                        or any(not isinstance(incoming[key], dict)
+                               for key in ("availability", "memberships", "planPoints"))
+                        or not isinstance(incoming["items"], list)
+                        or not validate_schedule(incoming["items"], state["items"])
+                        or not validate_top_up_bookings(incoming["items"], state)):
+                    return self.reply(400, {"error": "排程或餘額資料無效。"})
+                state.update({key: incoming[key] for key in keys})
+            elif self.path == "/api/orders":
+                ids, member, order_id = body.get("ids"), body.get("member"), body.get("id")
+                if (type(member) is not int or not 0 <= member < 3 or not isinstance(ids, list)
+                        or not ids or not all(isinstance(item, str) and item in PRICES for item in ids)
+                        or len(set(ids)) != len(ids) or not isinstance(order_id, str)):
+                    return self.reply(400, {"error": "訂單資料無效。"})
+                try:
+                    order_id = str(uuid.UUID(order_id))
+                except ValueError:
+                    return self.reply(400, {"error": "訂單編號無效。"})
+                if any(order["id"] == order_id for order in state["checkoutOrders"]):
+                    return self.reply(200, {"version": version, "state": state})
+                state["checkoutOrders"].append({
+                    "id": order_id, "ids": ids, "member": member,
+                    "total": sum(PRICES[item] for item in ids),
+                    "createdAt": datetime.now(TAIPEI).isoformat(timespec="seconds"),
+                })
+            elif self.path == "/api/orders/confirm":
+                order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
+                if order is None:
+                    return self.reply(404, {"error": "查無訂單。"})
+                if "confirmedAt" in order:
+                    return self.reply(200, {"version": version, "state": state})
+                amount, method = body.get("amount"), body.get("method")
+                if type(amount) is not int or not 0 <= amount <= order["total"]:
+                    return self.reply(400, {"error": "實收金額須為 0 到訂單原價之間的整數。"})
+                if method not in ("transfer", "cash"):
+                    return self.reply(400, {"error": "請選擇匯款或現金。"})
+                last_five = body.get("transferLastFive")
+                if method == "transfer" and (
+                    not isinstance(last_five, str) or len(last_five) != 5
+                    or not last_five.isascii() or not last_five.isdigit()
+                ):
+                    return self.reply(400, {"error": "請輸入匯款帳號後 5 碼。"})
+
+                points = sum(RENTAL_PACKS[item][0] for item in order["ids"] if item in RENTAL_PACKS)
+                manual_items = [item for item in order["ids"] if item not in RENTAL_PACKS]
+                state["points"][order["member"]] += points
+                order.update(confirmedAt=datetime.now(TAIPEI).isoformat(timespec="seconds"),
+                             confirmedBy="試用櫃檯", receivedAmount=amount, paymentMethod=method,
+                             issuedPoints=points, pendingItems=manual_items)
+                if method == "transfer":
+                    order["transferLastFive"] = last_five
+            elif self.path == "/api/orders/issue-top-up":
+                order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
+                if not order or not order.get("confirmedAt"):
+                    return self.reply(409, {"error": "請先確認儲值訂單收款。"})
+                if order.get("topUpCredits"):
+                    return self.reply(200, {"version": version, "state": state})
+                pending = order.get("pendingItems", [])
+                credits = []
+                start = date.fromisoformat(order["confirmedAt"][:10])
+                for product in pending:
+                    if product not in TOP_UP_PLANS:
+                        continue
+                    points, bonus, months = TOP_UP_PLANS[product]
+                    year, month_index = divmod(start.year * 12 + start.month - 1 + months, 12)
+                    month = month_index + 1
+                    expiry = date(year, month, min(start.day, monthrange(year, month)[1]))
+                    credits.append({"product": product, "points": points, "bonus": bonus,
+                                    "from": start.isoformat(), "until": expiry.isoformat()})
+                if not credits:
+                    return self.reply(400, {"error": "這筆訂單沒有待開通的儲值專案。"})
+                order.update(topUpCredits=credits,
+                             topUpIssuedAt=datetime.now(TAIPEI).isoformat(timespec="seconds"),
+                             pendingItems=[item for item in pending if item not in TOP_UP_PLANS])
+            elif self.path == "/api/orders/issue-courses":
+                order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
+                if order is None:
+                    return self.reply(404, {"error": "查無訂單。"})
+                if not order.get("confirmedAt"):
+                    return self.reply(409, {"error": "請先確認收款。"})
+                if order.get("courseIssuedAt"):
+                    return self.reply(200, {"version": version, "state": state})
+                pending = order.get("pendingItems", [])
+                lessons = sum(COURSE_LESSONS.get(item, 0) for item in pending)
+                flex_points = sum(COURSE_POINTS.get(item, 0) for item in pending)
+                if not lessons and not flex_points:
+                    return self.reply(400, {"error": "這筆訂單沒有待發放的課卡。"})
+                member = order["member"]
+                state["lessons"][member] += lessons
+                state.setdefault("flexPoints", [0, 0, 0])[member] += flex_points
+                order.update(
+                    pendingItems=[item for item in pending if item not in COURSE_LESSONS and item not in COURSE_POINTS],
+                    courseIssuedAt=datetime.now(TAIPEI).isoformat(timespec="seconds"),
+                    courseIssuedBy="試用櫃檯",
+                    issuedLessons=lessons,
+                    issuedFlexPoints=flex_points,
+                )
+            elif self.path in ("/api/flex/book", "/api/flex/cancel"):
+                status, error = flex_action(state, self.path, body)
+                if error:
+                    return self.reply(status, {"error": error, "version": version, "state": state})
+            elif self.path == "/api/orders/refund":
+                order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
+                if not order or not order.get("confirmedAt"):
+                    return self.reply(409, {"error": "只有已收款的訂單可登記退款。"})
+                try:
+                    receipt_id = str(uuid.UUID(body.get("receiptId", "")))
+                    refunded_on = date.fromisoformat(body.get("date", ""))
+                    amount, reason = body.get("amount"), body.get("reason")
+                    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 200:
+                        raise ValueError
+                    if type(amount) is not int or amount < 1:
+                        raise ValueError
+                    if not date.fromisoformat(order["confirmedAt"][:10]) <= refunded_on <= datetime.now(TAIPEI).date():
+                        raise ValueError
+                except (TypeError, ValueError, AttributeError):
+                    return self.reply(400, {"error": "請輸入退款金額、原因及收款日至今天之間的日期。"})
+                refunds = order.setdefault("refunds", [])
+                if any(refund["id"] == receipt_id for refund in refunds):
+                    return self.reply(200, {"version": version, "state": state})
+                if sum(refund["amount"] for refund in refunds) + amount > order.get("receivedAmount", order["total"]):
+                    return self.reply(409, {"error": "累計退款不能超過原收款金額。"})
+                refunds.append({"id": receipt_id, "amount": amount, "date": refunded_on.isoformat(),
+                                "reason": reason.strip(), "recordedBy": "試用櫃檯",
+                                "recordedAt": datetime.now(TAIPEI).isoformat(timespec="seconds")})
+            elif self.path == "/api/orders/adult-start":
+                order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
+                if not order or not order.get("courseIssuedAt") or "adult-group" not in order["ids"]:
+                    return self.reply(404, {"error": "查無已發放的成人團班課卡。"})
+                try:
+                    first_class = date.fromisoformat(body.get("date", ""))
+                except (TypeError, ValueError):
+                    return self.reply(400, {"error": "請輸入有效的首次上課日期。"})
+                order["adultFirstClass"] = first_class.isoformat()
+            else:
+                return self.reply(404, {"error": "查無功能。"})
+            version += 1
+            db.execute("update demo set version=?, data=? where id=1",
+                       (version, json.dumps(state, ensure_ascii=False)))
+            db.commit()
+        self.reply(200, {"version": version, "state": state})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=3000)
+    parser.add_argument("--database", default=os.fspath(ROOT.parent / "court-demo.sqlite3"))
+    args = parser.parse_args()
+    with sqlite3.connect(args.database) as db:
+        db.execute("create table if not exists demo (id integer primary key, version integer, data text)")
+        db.execute("insert or ignore into demo values (1, 0, ?)", (json.dumps(seed(), ensure_ascii=False),))
+    server = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
+    server.database = args.database
+    server.serve_forever()

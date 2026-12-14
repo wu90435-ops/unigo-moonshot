@@ -1,0 +1,26 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UNIGO X MOONSHOT｜預約球位</title><link rel="stylesheet" href="style.css?v=desk-schedule">
+<header><div class="brand"><span class="mark">▥</span> <span class="brand-name">UNIGO X MOONSHOT</span> <small>預約球位</small></div><label class="role">試用身分 <select id="role"><option value="member">會員</option><option value="coach">教練</option><option value="desk">櫃檯</option></select></label><label id="demo-member-picker" class="role">測試會員 <select id="demo-member"><option value="0">林小宇</option><option value="1">陳小晴</option><option value="2">王子安</option></select></label></header>
+<div id="workspace">
+<nav id="staff-menu" aria-label="後台選單" hidden>
+  <details open><summary>場地管理</summary><button type="button" data-page="calendar">場地行事曆</button><button type="button" data-page="booking" id="booking-link">預約管理</button></details>
+  <details open><summary id="wallet-group">會員管理</summary><button type="button" data-page="member-lookup" id="member-lookup-link">會員查詢</button><button type="button" data-page="wallet" id="wallet-link">會員方案</button></details>
+  <button type="button" data-page="orders" id="order-link">訂單管理</button>
+  <button type="button" data-page="reminders" id="reminders-link">明日預約提醒</button>
+  <button type="button" data-page="reports" id="reports-link">報表</button>
+</nav>
+<main><section class="hero"><div><h1 id="title">預約球位</h1><p id="subtitle">選擇日期、場地和時段，每筆預約扣 1 點。</p></div></section>
+<p id="status" role="status"></p><section class="panel calendar" id="calendar" aria-label="場地行事曆" hidden></section><section class="panel" id="staff-orders" hidden></section><section class="panel" id="staff-reports" hidden></section><section class="panel" id="staff-reminders" hidden></section><section id="staff-member-lookup" hidden>
+  <div class="panel">
+    <label>會員姓名 <input type="search" id="member-lookup-search" placeholder="輸入姓名或其中一部分"></label>
+    <div id="member-lookup-results" aria-label="符合的會員"></div>
+  </div>
+  <div id="member-lookup-detail"></div>
+</section><section id="member-front" hidden></section><div class="layout" id="booking-layout"><section class="panel" id="booking-panel"><h2 id="form-title">選擇時段</h2><form id="form"></form></section><aside><section class="panel" id="wallet"></section><section class="panel" id="schedule-panel"><h2 id="schedule-title">我的預約</h2><div id="schedule"></div></section></aside></div></main></div>
+<nav id="member-nav" aria-label="會員選單" hidden>
+  <button type="button" data-member-page="home"><span aria-hidden="true">⌂</span>主頁</button>
+  <button type="button" data-member-page="tickets"><span aria-hidden="true">▤</span>票卡</button>
+  <button type="button" data-member-page="booking"><span aria-hidden="true">▦</span>預約</button>
+  <button type="button" data-member-page="cart"><span aria-hidden="true">▱</span>購物車</button>
+  <button type="button" data-member-page="account"><span aria-hidden="true">◎</span><span id="account-label">登入</span></button>
+</nav>
+<script src="app.js?v=public-booking-pause"></script></html>
