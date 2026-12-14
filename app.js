@@ -311,9 +311,9 @@ function cartContent() {
   const total=cart.reduce((sum,id)=>sum+(ticketsById.get(id)?.[5]||0),0);
   const canCheckout=cart.every(id=>ticketsById.has(id));
   const needsConsent=needsPrivateTerms(cart);
-  const agreement=needsConsent?'<section class="checkout-terms"><h3>課程使用須知（一對一、一對二）</h3>'+
+  const agreement=needsConsent?'<section class="checkout-terms"><h3>個人課使用須知</h3>'+
     privateLessonTerms+'<p><label><input type="checkbox" id="private-terms-accepted" style="width:auto"'+
-    (privateTermsAccepted?' checked':'')+'> 我已閱讀並同意一對一、一對二課程使用須知</label></p></section>':'';
+    (privateTermsAccepted?' checked':'')+'> 我已閱讀並同意個人課使用須知</label></p></section>':'';
   const submitted=state.checkoutOrders.find(order=>order.id===submittedOrderId&&order.member===demoMember);
   const receipt=submitted?'<section class="panel" id="checkout-receipt" tabindex="-1">'+
     '<h2>訂單已送出</h2><p>訂單 '+submitted.id.slice(0,8).toUpperCase()+' · '+money(submitted.total)+

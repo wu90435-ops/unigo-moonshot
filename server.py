@@ -396,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200, {"version": version, "state": state})
                 needs_consent = any(item.startswith(("private-", "pair-")) for item in ids)
                 if needs_consent and body.get("termsVersion") != PRIVATE_LESSON_TERMS_VERSION:
-                    return self.reply(400, {"error": "請先閱讀並同意一對一、一對二課程使用須知。"})
+                    return self.reply(400, {"error": "請先閱讀並同意個人課使用須知。"})
                 created_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
                 order = {"id": order_id, "ids": ids, "member": member,
                          "total": sum(PRICES[item] for item in ids), "createdAt": created_at}
