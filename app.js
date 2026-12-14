@@ -386,14 +386,19 @@ function memberBookingHistory(rental, member=demoMember) {
     if(rental) return item.kind==='場租'&&item.member===member?[item]:[];
     if(item.kind==='彈性團班') return (item.flexEnrollments||[])
       .filter(entry=>entry.member===member).map(entry=>({...item,cancelledAt:entry.cancelledAt,refundedPoints:entry.returnedPoints}));
+    const absence=item.groupAbsences?.find(entry=>entry.member===member);
+    if(absence) return [{...item,...absence}];
     return isClass(item.kind)&&item.students?.includes(member)?[item]:[];
   }).sort((a,b)=>b.date.localeCompare(a.date)||b.start-a.start);
   const cancelled=bookings.filter(item=>item.cancelledAt).length;
   return '<section class="panel"'+(role()==='member'?' id="member-booking-history"':'')+'><h2>'+(rental?'球位預約紀錄':'課程預約紀錄')+'</h2>'+
     '<p>共 '+bookings.length+' 筆 · 含取消 '+cancelled+' 筆</p>'+
     (bookings.length?bookings.map(item=>{
+      const cancellationResult=item.cancellationReason==='未成班'?'未成班 · 退回 '+item.refundedPoints+' 點':
+        item.chargedLessons!==undefined?(item.chargedLessons?'請假 · 已扣 1 堂':'請假 · 未扣堂'):
+        item.refundedPoints?'退回 '+item.refundedPoints+' 點':'未退點';
       const cancellation=item.cancelledAt?
-        '<p>取消時間 '+item.cancelledAt.replace('T',' ').slice(0,16)+' · '+(item.refundedPoints?'退回 '+item.refundedPoints+' 點':'未退點')+'</p>':'';
+        '<p>取消時間 '+item.cancelledAt.replace('T',' ').slice(0,16)+' · ' +cancellationResult+'</p>':'';
       return '<div class="row"><strong>'+bookingKindLabel(item.kind)+' · '+bookingStatus(item,now)+'</strong>'+
         '<p>'+item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+
         (isClass(item.kind)?' · '+memberCoachLabel(item):'')+'</p>'+
@@ -628,6 +633,11 @@ const role = () => get('role').value;
 const options = (list, value) => list.map(([id,name,disabled]) => '<option value="'+id+'"'+(String(id)===String(value)?' selected':'')+(disabled?' disabled':'')+'>'+name+'</option>').join('');
 const indexed = list => list.map((name,id)=>[id,name]);
 const select = (label,name,list,value) => '<label>'+label+'<select name="'+name+'">'+options(list,value)+'</select></label>';
+function canEditBooking(item, mode) {
+  const ownPrivateLesson=mode==='coach'&&item.coach===view.coach&&
+    (item.kind==='一對一'||item.kind==='一對二');
+  return !item.cancelledAt&&at(item.date,item.start)>Date.now()&&(mode==='desk'||ownPrivateLesson);
+}
 function collision(date,court,start,end,coach) {
   const mode=role();
   const creatingPause=mode==='desk'&&view.kind===publicPauseKind;
@@ -848,7 +858,7 @@ function renderCalendar(mode) {
           const detail=isClass(item.kind)?coaches[item.coach]:'';
           const label='<strong>'+calendarEventTitle(item)+'</strong><span>'+calendarEventKind(item)+clock(item.start)+'–'+clock(item.end)+'</span>'+
             (detail&&item.start>=hour?'<span>'+detail+'</span>':'');
-          const editable=mode==='desk'&&at(item.date,item.start)>Date.now();
+          const editable=canEditBooking(item,mode);
           return '<div class="hour-event '+type+'">'+(editable?
             '<button type="button" data-edit="'+item.id+'" aria-label="修改 '+court+' '+clock(item.start)+' '+calendarEventTitle(item)+'">'+label+'</button>':label)+'</div>';
         }).join('')+'</td>';
@@ -1045,15 +1055,33 @@ function deskFlexBookingForm(item) {
     select('代訂會員','member',[['','請選擇會員',true],...available],'')+
     '<button type="submit">代訂彈性團班 · 扣 9 點</button></form>';
 }
+function groupCancellationControls(item) {
+  const leave=item.students?.length?'<form class="group-leave" data-class-id="'+item.id+'">'+
+    select('請假學員','member',[['','請選擇學員',true],...item.students.map(id=>[id,members[id]])],'')+
+    '<button type="submit">登記當天請假</button></form>':'';
+  const cancel=item.kind==='彈性團班'?'<button type="button" data-cancel-group="'+item.id+'">未成班 · 取消整堂</button>':'';
+  return leave+cancel;
+}
 get('schedule').addEventListener('submit',async event=>{
   const form=event.target;
-  if(!form.matches('.desk-flex-booking')) return;
+  const leave=form.matches('.group-leave');
+  if(!leave&&!form.matches('.desk-flex-booking')) return;
   event.preventDefault();
-  if(role()!=='desk'||pending||revision<0) return;
+  const mode=role();
+  if(pending||revision<0||(mode!=='desk'&&!(leave&&mode==='coach'))) return;
   const member=form.elements.member.value;
-  if(!member) return announce('請先選擇代訂會員。');
-  const ok=await sharedAction('/api/flex/book',{id:form.dataset.classId,member:Number(member)});
-  if(ok) announce('已為 '+members[member]+' 代訂彈性團班。');
+  if(!member) return announce('請先選擇學員。');
+  if(leave&&!window.confirm('確認為 '+members[member]+' 登記當天請假？未滿 24 小時將依課程規則扣點或扣堂。')) return;
+  const ok=await sharedAction(leave?'/api/classes/leave':'/api/flex/book',{id:form.dataset.classId,member:Number(member)});
+  if(ok) announce(leave?'已為 '+members[member]+' 登記當天請假。':'已為 '+members[member]+' 代訂彈性團班。');
+});
+get('schedule').addEventListener('click',async event=>{
+  const button=event.target.closest('[data-cancel-group]');
+  if(!button||pending||revision<0||!['desk','coach'].includes(role())) return;
+  if(!window.confirm('確認取消整堂彈性團班？場地將釋出，已報名學員的 9 點會全數退回。')) return;
+  if(await sharedAction('/api/classes/cancel',{id:button.dataset.cancelGroup})) {
+    announce('已取消未成班課程、退回已報名學員的點數，並釋出場地。');
+  }
 });
 let deskScheduleDate;
 get('schedule').addEventListener('change',event=>{
@@ -1080,21 +1108,28 @@ function renderSchedule(mode) {
     const refund=rentalRefund(item);
     const finish=!item.cancelledAt&&item.kind!=='彈性團班'&&isClass(item.kind)&&at(item.date,item.end)<=Date.now()&&!item.charged&&mode==='coach';
     const time=clock(item.start)+'–'+clock(item.end);
-    const title=bookingKindLabel(item.kind)+(item.cancelledAt?' · 已取消':'');
+    const title=bookingKindLabel(item.kind)+(item.cancelledAt?' · '+(item.cancellationReason||'已取消'):'');
     const heading=mode==='desk'?'<details class="schedule-entry" data-schedule-entry="'+item.id+'"'+(openEntries.has(item.id)?' open':'')+'><summary><time>'+time+'</time> <strong>'+title+
       (item.kind==='場租'?' · '+members[item.member]:isClass(item.kind)&&item.coach!==undefined?' · '+memberCoachLabel(item):'')+
       (item.cancelledAt?' · '+courts[item.court]:'')+
       '</strong></summary><div class="schedule-entry-body">':
       '<div class="row"><strong>'+title+' · '+courts[item.court]+'</strong><p>'+item.date+'　'+time+'</p>';
     return heading+
-      (item.cancelledAt?'<p>取消時間 '+item.cancelledAt.replace('T',' ').slice(0,16)+' · 退回 '+item.refundedPoints+' 點</p>':'')+
+      (item.cancelledAt?'<p>取消時間 '+item.cancelledAt.replace('T',' ').slice(0,16)+
+        (item.kind==='場租'?' · 退回 '+item.refundedPoints+' 點':item.cancellationReason==='未成班'?' · 已退回報名點數':'')+'</p>':'')+
+      (item.groupAbsences?.length?'<p>請假：'+item.groupAbsences.map(entry=>members[entry.member]+
+        (entry.chargedLessons?'（已扣 1 堂）':'（未扣堂）')).join('、')+'</p>':'')+
+      (!item.cancelledAt&&item.kind==='彈性團班'&&item.flexEnrollments?.some(entry=>entry.cancelledAt)?
+        '<p>取消紀錄：'+item.flexEnrollments.filter(entry=>entry.cancelledAt).map(entry=>members[entry.member]+
+        (entry.returnedPoints?'（已退點）':'（未退點）')).join('、')+'</p>':'')+
       (item.kind==='彈性團班'?'<p>已預約 '+item.students.length+' / '+Math.min(item.capacity,4)+' 位</p>':'')+
       (item.students?'<p>'+item.students.map(id=>members[id]).join('、')+'</p>':'')+
       (item.charged?'<p>已扣堂：'+item.charged.map(id=>members[id]).join('、')+'</p>':'')+
       (item.kind==='場租'?'<p>'+ (item.payment==='plan'?'會員方案':isTopUpPayment(item.payment)?'儲值點數':'計次券')+'</p>':'')+
       (cancel?'<button data-cancel="'+item.id+'">'+(refund?'取消並退 '+refund+' 點':originalCost(item)?'取消預約（不退點）':'取消預約')+'</button>':'')+
       (future&&mode==='desk'&&item.kind==='彈性團班'?deskFlexBookingForm(item):'')+
-      (future&&mode==='desk'?'<button data-edit="'+item.id+'">修改</button>':'')+
+      (future&&mode!=='member'&&isGroup(item.kind)?groupCancellationControls(item):'')+
+      (canEditBooking(item,mode)?'<button data-edit="'+item.id+'">'+(isBlock(item.kind)?'修改':'修改時間')+'</button>':'')+
       (at(item.date,item.end)>Date.now()&&mode==='desk'&&isBlock(item.kind)?'<button data-unblock="'+item.id+'">'+(item.kind===publicPauseKind?'恢復自助預約':'解除封鎖')+'</button>':'')+
       (finish?'<div>'+item.students.map(id=>'<label><input style="width:auto" type="checkbox" data-attendance="'+item.id+'" value="'+id+'" checked>'+members[id]+' </label>').join('')+'</div><button data-charge="'+item.id+'">確認出席並扣堂</button>':'')+(mode==='desk'?'</div></details>':'</div>');
   };
@@ -1478,6 +1513,10 @@ get('form').onsubmit=async event=>{
   const lesson=isClass(kind);
   const member=role()==='member'?demoMember:view.member;
   const existing=state.items.find(item=>item.id===editId);
+  if(editId&&(!existing||!canEditBooking(existing,role()))) return announce('這筆預約已開始或已取消，無法改期。');
+  if(existing&&role()==='coach'&&(coach!==existing.coach||kind!==existing.kind)) {
+    return announce('改期時請保留原教練和課程類型。');
+  }
   const [open,close]=role()==='member'?publicRentalHours(date):staffHours;
   if(role()==='desk'&&isBlock(kind)&&!editId) {
     const wholeDay=blockMode==='day';
@@ -1548,7 +1587,12 @@ get('form').onsubmit=async event=>{
       return announce('請填寫 1 至 4 人，且不能少於已預約人數。');
     }
     Object.assign(item,{coach,capacity,students,flexEnrollments:previousClass?.flexEnrollments||[]});
-  } else if(lesson) Object.assign(item,{coach,students:[...view.students]});
+  } else if(lesson) {
+    if(existing?.groupAbsences?.some(entry=>view.students.includes(entry.member))) {
+      return announce('已請假的學員不能重新加到當天這堂課。');
+    }
+    Object.assign(item,{coach,students:[...view.students],groupAbsences:existing?.groupAbsences});
+  }
   if(existing) state.items[state.items.indexOf(existing)]=item;
   else state.items.push(item);
   editId=undefined;
@@ -1582,12 +1626,14 @@ document.addEventListener('click',async event=>{
       item.cancelledAt=taipei(cancelled)+'T'+taipeiTime.format(cancelled);
       item.refundedPoints=credit;
       announce(credit?'已取消預約，退回 '+credit+' 點並釋出場地。':'已取消預約並釋出場地。');
-    } else if(edit&&role()==='desk') {
+    } else if(edit&&canEditBooking(item,role())) {
       editId=item.id;
       studentQuery='';
       view={...view,...item,students:item.students||[],payment:item.payment||'ticket',duration:item.end-item.start};
       staffPage='booking';
       refresh();
+      get('booking-panel').scrollIntoView({block:'start'});
+      get('form').elements.date.focus({preventScroll:true});
       return;
     } else if(unblock&&role()==='desk'&&isBlock(item.kind)) {
       state.items=state.items.filter(entry=>entry!==item);

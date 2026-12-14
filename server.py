@@ -60,6 +60,53 @@ def safe_strings(value):
     return True
 
 
+def cancel_flex_enrollment(item, enrollment, balance, now, refund):
+    returned = 9 if refund else 0
+    member = enrollment["member"]
+    enrollment.update(cancelledAt=now.isoformat(timespec="seconds"), returnedPoints=returned)
+    item["students"].remove(member)
+    balance[member] += returned
+
+
+def group_cancellation(state, path, body):
+    item = next((entry for entry in state["items"] if entry["id"] == body.get("id")), None)
+    whole_class = path == "/api/classes/cancel"
+    if not item or item.get("kind") not in ("團體課", "彈性團班"):
+        return 404, "查無團班課程。"
+    if whole_class and item["kind"] != "彈性團班":
+        return 400, "只有彈性團班可使用未成班取消。"
+    if item.get("cancelledAt"):
+        return 200, None
+    now = datetime.now(TAIPEI)
+    day = date.fromisoformat(item["date"])
+    start = datetime.combine(day, time(), TAIPEI) + timedelta(hours=item["start"])
+    if start <= now:
+        return 409, "課程已開始，無法取消預約。"
+    if whole_class:
+        balance = state.setdefault("flexPoints", [0, 0, 0])
+        for entry in item.get("flexEnrollments", []):
+            if not entry.get("cancelledAt"):
+                cancel_flex_enrollment(item, entry, balance, now, True)
+        item.update(cancelledAt=now.isoformat(timespec="seconds"), cancellationReason="未成班")
+        return 200, None
+    member = body.get("member")
+    if type(member) is not int or not 0 <= member < 3:
+        return 400, "請選擇學員。"
+    if item["kind"] == "彈性團班":
+        return flex_action(state, "/api/flex/cancel", body)
+    if member not in item.get("students", []):
+        return 200, None
+    late = start - now < timedelta(hours=24)
+    if late and state["lessons"][member] < 1:
+        return 409, "學員堂數不足，請先處理課卡餘額再登記請假。"
+    item["students"].remove(member)
+    state["lessons"][member] -= int(late)
+    item.setdefault("groupAbsences", []).append({
+        "member": member, "cancelledAt": now.isoformat(timespec="seconds"), "chargedLessons": int(late)
+    })
+    return 200, None
+
+
 def flex_action(state, path, body):
     member = body.get("member")
     if type(member) is not int or not 0 <= member < 3:
@@ -80,10 +127,7 @@ def flex_action(state, path, body):
                            if entry["member"] == member and not entry.get("cancelledAt")), None)
         if not enrollment:
             return 200, None
-        returned = 9 if start - now >= timedelta(hours=24) else 0
-        enrollment.update(cancelledAt=now.isoformat(timespec="seconds"), returnedPoints=returned)
-        roster.remove(member)
-        balance[member] += returned
+        cancel_flex_enrollment(item, enrollment, balance, now, start - now >= timedelta(hours=24))
         return 200, None
     if member in roster:
         return 200, None
@@ -188,7 +232,13 @@ def validate_schedule(items, existing_items):
                 or not 0 <= item["start"] < item["end"] <= 24):
             return False
         previous = existing_by_id.get(item["id"], {})
-        if item.get("flexEnrollments", []) != previous.get("flexEnrollments", []):
+        if (item.get("flexEnrollments", []) != previous.get("flexEnrollments", [])
+                or item.get("groupAbsences", []) != previous.get("groupAbsences", [])):
+            return False
+        if item.get("groupAbsences") and (item.get("kind") != "團體課" or any(
+                entry["member"] in item.get("students", []) for entry in item["groupAbsences"])):
+            return False
+        if previous.get("cancellationReason") == "未成班" and item != previous:
             return False
         if item.get("kind") == "彈性團班":
             capacity = item.get("capacity")
@@ -203,7 +253,7 @@ def validate_schedule(items, existing_items):
             except ValueError:
                 return False
         if previous.get("flexEnrollments") and (
-                item.get("kind") != "彈性團班" or item.get("cancelledAt")
+                item.get("kind") != "彈性團班" or item.get("cancelledAt") != previous.get("cancelledAt")
                 or any(item[key] != previous[key] for key in ("date", "start", "end"))):
             return False
         if item.get("kind") in class_kinds and item["end"] - item["start"] not in (1, 2):
@@ -233,7 +283,8 @@ def validate_schedule(items, existing_items):
                         return False
                 continue
             return False
-    return all(item["id"] in ids or not item.get("flexEnrollments") for item in existing_items)
+    return all(item["id"] in ids or not (item.get("flexEnrollments") or item.get("groupAbsences")
+                                         or item.get("cancellationReason") == "未成班") for item in existing_items)
 
 
 @contextmanager
@@ -265,6 +316,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/import-preview":
+            preview = os.environ.get("UNIGO_IMPORT_PREVIEW")
+            if not preview or not Path(preview).is_file():
+                return self.send_error(404)
+            return self.response(200, Path(preview).read_bytes(), "text/html")
         downloads = {
             "/downloads/unigo-moonshot.zip": "UNIGO_DOWNLOAD_ARCHIVE",
             "/downloads/unigo-vercel.zip": "UNIGO_VERCEL_ARCHIVE",
@@ -414,6 +470,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif self.path in ("/api/flex/book", "/api/flex/cancel"):
                 status, error = flex_action(state, self.path, body)
+                if error:
+                    return self.reply(status, {"error": error, "version": version, "state": state})
+            elif self.path in ("/api/classes/cancel", "/api/classes/leave"):
+                status, error = group_cancellation(state, self.path, body)
                 if error:
                     return self.reply(status, {"error": error, "version": version, "state": state})
             elif self.path == "/api/orders/refund":
