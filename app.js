@@ -444,8 +444,9 @@ function memberBookingHistory(rental, member=demoMember) {
 }
 function courseExpiryContent(member=demoMember) {
   const today=taipei(new Date());
-  const cards=state.checkoutOrders.filter(order=>order.member===member&&order.courseIssuedAt)
-    .flatMap(order=>order.ids.filter(id=>/^(private-|pair-|flex-|adult-group$)/.test(id)).map(id=>{
+  const cards=state.checkoutOrders.filter(order=>order.courseIssuedAt&&(order.member===member||order.pairRecipient===member))
+    .flatMap(order=>(order.member===member?order.ids.filter(id=>/^(private-|pair-|flex-|adult-group$)/.test(id)):
+      order.pairIssuedProducts??[]).map(id=>{
       const expiry=courseExpiry(order,id);
       let label='待起算，從首次上課當週起算 84 天';
       if(expiry) {
@@ -1490,13 +1491,20 @@ function paymentForm(order,label) {
     '<p class="wide hint" data-discount>原價 '+money(order.total)+' · 折讓 '+money(order.total-Number(amount))+'</p>'+
     '<button type="submit" class="wide primary">'+label+'</button></form></details>';
 }
+const pairRecipientDrafts=new Map();
 function renderOrders() {
   get('staff-orders').innerHTML=state.checkoutOrders.length?
     state.checkoutOrders.slice().reverse().map(order=>{
       const label=order.ids.every(id=>id.startsWith('rental-'))?'確認收款並發券':'確認收款';
       const hasCourses=order.pendingItems?.some(id=>/^(private-|pair-|flex-|adult-group$)/.test(id));
+      const needsPair=order.pendingItems?.some(id=>id.startsWith('pair-'));
       const issueButton=order.confirmedAt&&hasCourses
-        ?'<button type="button" class="primary" data-issue-courses="'+order.id+'">發放票卡</button>':'';
+        ?'<div data-course-issuance="'+order.id+'">'+(needsPair?
+          '<p>第一位學員：'+members[order.member]+'（下單會員）</p>'+
+          select('第二位學員','pairRecipient',[['','請選擇學員',true],...indexed(members).filter(([id])=>id!==order.member)],
+            pairRecipientDrafts.get(order.id)??''):'')+
+          '<button type="button" class="primary" data-issue-courses="'+order.id+'">'+
+          (needsPair?'發放票卡給兩位學員':'發放票卡')+'</button></div>':'';
       const adultStartForm=order.courseIssuedAt&&order.ids.includes('adult-group')
         ?'<form class="adult-start" data-order="'+order.id+'" novalidate><label>成人團班首次上課日期（可先填預定日期）'+
           '<input type="date" name="firstClass" value="'+(adultStartDrafts.get(order.id)??order.adultFirstClass??'')+'" required></label>'+
@@ -1505,7 +1513,9 @@ function renderOrders() {
           (order.adultFirstClass?'<p>已儲存首次上課日期：'+order.adultFirstClass+' · 票卡可使用至 '+courseExpiry(order,'adult-group')+'</p>':''):
           order.ids.includes('adult-group')?'<p>請先確認收款並發放票卡，再設定首次上課日期。</p>':'';
       const issuedRecord=order.courseIssuedAt
-        ?'<p>票卡發放 · '+order.courseIssuedBy+' · '+order.courseIssuedAt.slice(0,16).replace('T',' ')+'</p>':'';
+        ?'<p>票卡發放 · '+order.courseIssuedBy+' · '+order.courseIssuedAt.slice(0,16).replace('T',' ')+'</p>'+
+          (order.pairRecipient!==undefined?'<p>一對二已發給 '+members[order.member]+'、'+members[order.pairRecipient]+
+            '，各 '+order.pairIssuedLessons+' 堂。</p>':''):'';
       return '<div class="row"><strong>'+members[order.member]+' · '+money(order.total)+'</strong>'+
         '<p>'+order.ids.map(ticketName).join('、')+'</p><p>下單時間 '+order.createdAt.slice(0,16).replace('T',' ')+'</p>'+
         '<p>'+orderStatus(order)+'</p>'+(order.confirmedAt?'<p>'+paymentSummary(order)+'</p>'+
@@ -1589,10 +1599,25 @@ get('staff-orders').addEventListener('submit',async event=>{
     announce(order?.issuedPoints?'收款已確認，已發放 '+order.issuedPoints+' 點計次券至 '+members[order.member]+' 的帳戶。':'收款已確認。');
   }
 });
+get('staff-orders').addEventListener('change',event=>{
+  if(event.target.name==='pairRecipient') {
+    pairRecipientDrafts.set(event.target.closest('[data-course-issuance]').dataset.courseIssuance,event.target.value);
+  }
+});
 get('staff-orders').addEventListener('click',async event=>{
   const button=event.target.closest('[data-issue-courses]');
   if(!button||pending||role()!=='desk') return;
-  if(await sharedAction('/api/orders/issue-courses',{id:button.dataset.issueCourses})) announce('票卡已發放。');
+  const picker=button.closest('[data-course-issuance]').querySelector('[name=pairRecipient]');
+  if(picker&&!picker.value) {
+    announce('請先選擇第二位學員。');
+    picker.focus();
+    return;
+  }
+  const id=button.dataset.issueCourses;
+  if(await sharedAction('/api/orders/issue-courses',{id,pairRecipient:picker?Number(picker.value):undefined})) {
+    pairRecipientDrafts.delete(id);
+    announce(picker?'一對二票卡已發給兩位學員。':'票卡已發放。');
+  }
 });
 get('role').onchange=()=>{
   staffPage='calendar';

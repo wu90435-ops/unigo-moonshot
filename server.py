@@ -487,6 +487,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not lessons and not flex_points:
                     return self.reply(400, {"error": "這筆訂單沒有待發放的課卡。"})
                 member = order["member"]
+                pair_products = [product for product in pending if product.startswith("pair-") and product in COURSE_LESSONS]
+                if pair_products:
+                    partner = body.get("pairRecipient")
+                    if type(partner) is not int or not 0 <= partner < len(state["lessons"]) or partner == member:
+                        return self.reply(400, {"error": "請選擇與下單會員不同的第二位學員。"})
+                    pair_lessons = sum(COURSE_LESSONS[product] for product in pair_products)
+                    state["lessons"][partner] += pair_lessons
+                    order.update(pairRecipient=partner, pairIssuedLessons=pair_lessons, pairIssuedProducts=pair_products)
                 state["lessons"][member] += lessons
                 state.setdefault("flexPoints", [0, 0, 0])[member] += flex_points
                 order.update(
