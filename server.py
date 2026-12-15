@@ -433,8 +433,10 @@ class Handler(BaseHTTPRequestHandler):
                 amount, method = body.get("amount"), body.get("method")
                 if type(amount) is not int or not 0 <= amount <= order["total"]:
                     return self.reply(400, {"error": "實收金額須為 0 到訂單原價之間的整數。"})
-                if method not in ("transfer", "cash"):
-                    return self.reply(400, {"error": "請選擇匯款或現金。"})
+                if method not in ("transfer", "cash", "ichef"):
+                    return self.reply(400, {"error": "請選擇入帳方式。"})
+                if method == "ichef" and any(item in COURSE_LESSONS or item in COURSE_POINTS for item in order["ids"]):
+                    return self.reply(400, {"error": "iCHEF 入帳只適用於球位商品訂單。"})
                 last_five = body.get("transferLastFive")
                 if method == "transfer" and (
                     not isinstance(last_five, str) or len(last_five) != 5

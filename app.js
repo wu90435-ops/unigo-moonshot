@@ -286,7 +286,7 @@ function ticketCatalog() {
       '<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button></details>';
     }).join('')+'</div></section>').join('');
 }
-const paymentMethods=[['transfer','匯款'],['cash','現金']];
+const paymentMethods=[['transfer','匯款'],['cash','現金'],['ichef','iCHEF']];
 const paymentMethodLabel=order=>paymentMethods.find(([id])=>id===order.paymentMethod)?.[1]||'未記錄';
 const receivedAmount=order=>order.receivedAmount??order.total;
 function paymentSummary(order) {
@@ -1410,6 +1410,32 @@ function revenueReport(rows) {
     note:'依確認收款日及退款日期分日統計。待確認匯款列在收款對帳。'
   };
 }
+const financialAccounts={rental:'球位帳',courses:'課程帳'};
+const ticketAccount=id=>/^(private-|pair-|flex-|adult-group$)/.test(id)?'courses':'rental';
+function orderAccountShare(order,account) {
+  const ids=order.ids.filter(id=>ticketAccount(id)===account);
+  if(!ids.length) return null;
+  if(ids.length===order.ids.length) return order;
+  const catalogValue=products=>products.reduce((sum,id)=>sum+(ticketsById.get(id)?.[5]??0),0);
+  const courseIds=order.ids.filter(id=>ticketAccount(id)==='courses');
+  const catalogTotal=catalogValue(order.ids);
+  const courseWeight=catalogTotal?catalogValue(courseIds)/catalogTotal:courseIds.length/order.ids.length;
+  const allocate=(total,courseAmount)=>account==='courses'?courseAmount:total-courseAmount;
+  const originalCourse=Math.round(order.total*courseWeight);
+  const paid=receivedAmount(order);
+  const paidCourse=Math.min(originalCourse,Math.max(paid-(order.total-originalCourse),Math.round(paid*courseWeight)));
+  let refunded=0;
+  let refundedCourse=0;
+  const refunds=(order.refunds??[]).map(entry=>{
+    refunded+=entry.amount;
+    const courseTotal=paid?Math.round(refunded*paidCourse/paid):0;
+    const amount=allocate(entry.amount,courseTotal-refundedCourse);
+    refundedCourse=courseTotal;
+    return {...entry,amount};
+  }).filter(entry=>entry.amount>0);
+  return {...order,ids,total:allocate(order.total,originalCourse),
+    receivedAmount:allocate(paid,paidCourse),refunds};
+}
 function reportData() {
   const inRange=date=>(!reportFilters.from||date>=reportFilters.from)&&(!reportFilters.to||date<=reportFilters.to);
   if(reportFilters.kind==='coach') return coachLessonReport(inRange);
@@ -1423,7 +1449,9 @@ function reportData() {
       summary:'共 '+items.length+' 筆 · 含取消 '+items.filter(item=>item.cancelledAt).length+' 筆'
     };
   }
-  const rows=state.checkoutOrders.flatMap(order=>{
+  const account=Object.hasOwn(financialAccounts,reportFilters.kind)?reportFilters.kind:null;
+  const orders=account?state.checkoutOrders.map(order=>orderAccountShare(order,account)).filter(Boolean):state.checkoutOrders;
+  const rows=orders.flatMap(order=>{
     const info=[order.id,members[order.member],order.ids.map(ticketName).join('、')];
     const date=(order.confirmedAt||order.createdAt).slice(0,10);
     return [
@@ -1435,16 +1463,17 @@ function reportData() {
   if(reportFilters.kind==='revenue') return revenueReport(rows);
   const sum=kind=>rows.reduce((total,row)=>total+(row[1]===kind?row[5]:0),0);
   return {
-    filename:'收款對帳', headers:['日期','類型','訂單編號','會員','品項','金額（NT$）','原因','操作人','入帳方式','訂單原價（NT$）','折讓（NT$）','匯款帳號後 5 碼'],
+    filename:account?financialAccounts[account]:'收款對帳', headers:['日期','類型','訂單編號','會員','品項','金額（NT$）','原因','操作人','入帳方式','訂單原價（NT$）','折讓（NT$）','匯款帳號後 5 碼'],
     rows, summary:'實收 '+money(sum('實收'))+' · 退款 '+money(sum('退款'))+' · 淨收 '+money(sum('實收')-sum('退款'))+
-      ' · 待確認匯款 '+money(sum('待確認匯款'))
+      ' · 待確認匯款 '+money(sum('待確認匯款')),
+    note:account?'混合訂單依各類商品的票卡原價比例拆分收款與折讓；退款依兩帳實收比例分攤。':''
   };
 }
 function renderReports() {
   const report=reportData();
   const invalid=reportFilters.from&&reportFilters.to&&reportFilters.from>reportFilters.to;
   get('staff-reports').innerHTML='<form id="report-filters">'+
-    select('報表類型','kind',[['finance','收款對帳'],['schedule','預約紀錄'],['coach','教練堂數'],['revenue','營業額']],reportFilters.kind)+
+    select('報表類型','kind',[['finance','收款對帳'],...Object.entries(financialAccounts),['schedule','預約紀錄'],['coach','教練堂數'],['revenue','營業額']],reportFilters.kind)+
     '<label>開始日期<input type="date" name="from" value="'+reportFilters.from+'"></label>'+
     '<label>結束日期<input type="date" name="to" value="'+reportFilters.to+'"></label>'+
     '<button type="button" class="primary" data-download-report'+(invalid||!report.rows.length?' disabled':'')+'>下載 CSV</button></form>'+
@@ -1481,10 +1510,11 @@ const paymentDrafts=new Map();
 function paymentForm(order,label) {
   const draft=paymentDrafts.get(order.id);
   const amount=draft?.amount??order.total;
+  const methods=paymentMethods.filter(([id])=>id!=='ichef'||order.ids.every(product=>ticketAccount(product)==='rental'));
   return '<details class="refund-details"'+(draft?' open':'')+'><summary>收款與折讓</summary>'+
     '<form class="payment-form" data-order="'+order.id+'" data-total="'+order.total+'">'+
     '<label>實收金額（NT$）<input type="number" name="amount" min="0" max="'+order.total+'" step="1" required value="'+escapeHtml(amount)+'"></label>'+
-    '<label>入帳方式<select name="method" required>'+options([['','請選擇'],...paymentMethods],draft?.method||'')+'</select></label>'+
+    '<label>入帳方式<select name="method" required>'+options([['','請選擇'],...methods],draft?.method||'')+'</select></label>'+
     '<label class="wide" data-transfer-field'+(draft?.method==='transfer'?'':' hidden')+'>匯款帳號後 5 碼'+
     '<input type="text" name="transferLastFive" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" value="'+
     escapeHtml(draft?.transferLastFive??'')+'"'+(draft?.method==='transfer'?' required':' disabled')+'></label>'+
