@@ -534,22 +534,27 @@ function reminderLines(reservations) {
   return reservations.map(item=>clock(item.start)+'–'+clock(item.end)+' '+bookingKindLabel(item.kind)+
     '｜'+courts[item.court]+(isClass(item.kind)?'｜'+memberCoachLabel(item):''));
 }
+function reminderGroups(reservations) {
+  return Object.entries(Object.groupBy(reservations,item=>item.kind==='場租'?'MOONSHOT':'UNIGO'));
+}
 function memberReminderContent() {
   const {date,byMember}=tomorrowReservations();
   const reservations=byMember.get(demoMember);
-  return reservations?.length?'<section class="panel"><h2>明日預約提醒</h2><p>'+date+'</p><ul>'+
-    reminderLines(reservations).map(line=>'<li>'+line+'</li>').join('')+'</ul></section>':'';
+  if(!reservations?.length) return '';
+  return '<section class="panel"><h2>明日預約提醒</h2><p>'+date+'</p>'+
+    reminderGroups(reservations).map(([brand,items])=>'<h3>'+brand+'</h3><ul>'+
+      reminderLines(items).map(line=>'<li>'+line+'</li>').join('')+'</ul>').join('')+'</section>';
 }
 function renderReminders() {
   const {date,byMember}=tomorrowReservations();
   get('staff-reminders').innerHTML='<h2>'+date+' 的提醒名單</h2>'+
     '<p>可複製下方訊息，從官方 LINE 傳給對應會員。</p>'+
-    (byMember.size?[...byMember].map(([member,reservations])=>{
-      const message=members[member]+'您好，提醒您明天（'+date+'）在 UNIGO X MOONSHOT 有以下預約：\n'+
-        reminderLines(reservations).join('\n');
-      return '<div class="row"><label>'+members[member]+
-        '<textarea readonly rows="'+(reservations.length+2)+'">'+message+'</textarea></label></div>';
-    }).join(''):'<p>明天沒有需要提醒的預約。</p>');
+    (byMember.size?[...byMember].flatMap(([member,reservations])=>reminderGroups(reservations).map(([brand,items])=>{
+      const message=members[member]+'您好，提醒您明天（'+date+'）在 '+brand+' 有以下預約：\n'+
+        reminderLines(items).join('\n');
+      return '<div class="row"><label>'+members[member]+' · '+brand+
+        '<textarea readonly rows="'+(items.length+2)+'">'+message+'</textarea></label></div>';
+    })).join(''):'<p>明天沒有需要提醒的預約。</p>');
 }
 function renderMember() {
   const active=role()==='member';
