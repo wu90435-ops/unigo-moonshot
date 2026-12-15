@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parent
 TAIPEI = timezone(timedelta(hours=8))
 RENTAL_PACKS = {"rental-20": (20, 16000), "rental-40": (40, 30000),
                 "rental-60": (60, 42000), "rental-100": (100, 60000)}
+RENTAL_MEMBERSHIPS = {
+    "monthly-6": ("month", 6, 1), "quarterly-8": ("quarter", 8, 3), "monthly-10": ("year", 10, 12)
+}
+RENTAL_PRODUCTS = {*RENTAL_PACKS, *RENTAL_MEMBERSHIPS}
 COURSE_LESSONS = {"private-cong": 10, "private-zhen": 10, "pair-cong": 10, "pair-zhen": 10, "private-lenna": 10, "pair-lenna": 10, "adult-group": 10}
 COURSE_POINTS = {"flex-20": 20, "flex-40": 40, "flex-60": 60, "flex-100": 100}
 FLEX_DAYS = {"flex-20": 30, "flex-40": 60, "flex-60": 90, "flex-100": 120}
@@ -20,6 +24,7 @@ TOP_UP_PLANS = {
     "top-up-silver": (15000, 750, 3), "top-up-platinum": (28000, 2800, 6),
     "top-up-gold": (50000, 7500, 18), "top-up-black": (160000, 40000, 18),
 }
+RENTAL_PRODUCTS.update(TOP_UP_PLANS)
 TOP_UP_RATES = {"top-up-silver": 800, "top-up-platinum": 700, "top-up-gold": 600, "top-up-black": 500}
 PRIVATE_LESSON_TERMS_VERSION = "private-lessons-v1"
 ADULT_GROUP_TERMS_VERSION = "adult-group-v1"
@@ -33,6 +38,18 @@ PRICES = {
 }
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
+
+
+def calendar_months_after(day, months):
+    year, month_index = divmod(day.year * 12 + day.month - 1 + months, 12)
+    month = month_index + 1
+    return date(year, month, min(day.day, monthrange(year, month)[1]))
+
+
+def top_up_credit(product, start):
+    points, bonus, months = TOP_UP_PLANS[product]
+    return {"product": product, "points": points, "bonus": bonus, "from": start.isoformat(),
+            "until": calendar_months_after(start, months).isoformat()}
 
 
 def seed():
@@ -384,6 +401,52 @@ class Handler(BaseHTTPRequestHandler):
                         or not validate_top_up_bookings(incoming["items"], state)):
                     return self.reply(400, {"error": "排程或餘額資料無效。"})
                 state.update({key: incoming[key] for key in keys})
+            elif self.path == "/api/orders/issue-rental-at-desk":
+                member, product = body.get("member"), body.get("product")
+                amount, reference = body.get("amount"), body.get("reference")
+                try:
+                    record_id = str(uuid.UUID(body.get("id", "")))
+                except (AttributeError, TypeError, ValueError):
+                    return self.reply(400, {"error": "請重新整理後再試。"})
+                if (type(member) is not int or not 0 <= member < len(state["points"])
+                        or not isinstance(product, str) or product not in RENTAL_PRODUCTS
+                        or type(amount) is not int or not 0 <= amount <= PRICES[product]
+                        or not isinstance(reference, str) or not 0 < len(reference.strip()) <= 80
+                        or not safe_strings(reference)):
+                    return self.reply(400, {"error": "請確認會員、球位方案、實收金額和 iCHEF 單號。"})
+                reference = reference.strip()
+                previous = next((record for record in state["checkoutOrders"] if record["id"] == record_id), None)
+                if previous:
+                    if (previous.get("ichefReference"), previous.get("member"), previous.get("ids"),
+                            previous.get("receivedAmount")) == (reference, member, [product], amount):
+                        return self.reply(200, {"version": version, "state": state})
+                    return self.reply(409, {"error": "這筆登記已使用，請重新整理。"})
+                if any(record.get("ichefReference") == reference and record["member"] == member and
+                       record["ids"] == [product] for record in state["checkoutOrders"]):
+                    return self.reply(409, {"error": "這位會員的這項商品已用相同 iCHEF 單號發放。"})
+                now = datetime.now(TAIPEI)
+                today = now.date()
+                stamp = now.isoformat(timespec="seconds")
+                record = {"id": record_id, "ids": [product], "member": member,
+                          "total": PRICES[product], "receivedAmount": amount, "paymentMethod": "ichef",
+                          "createdAt": stamp, "confirmedAt": stamp, "confirmedBy": "試用櫃檯",
+                          "source": "desk", "ichefReference": reference}
+                if product in RENTAL_PACKS:
+                    points = RENTAL_PACKS[product][0]
+                    state["points"][member] += points
+                    record["issuedPoints"] = points
+                elif product in TOP_UP_PLANS:
+                    record.update(topUpCredits=[top_up_credit(product, today)], topUpIssuedAt=stamp)
+                else:
+                    plan_type, points, months = RENTAL_MEMBERSHIPS[product]
+                    current = state["memberships"].get(str(member))
+                    if current and current["until"] >= today.isoformat():
+                        return self.reply(409, {"error": "會員仍有有效的球位方案，請於方案到期後再開通。"})
+                    expiry = today + timedelta(days=29) if plan_type == "month" else calendar_months_after(today, months)
+                    state["memberships"][str(member)] = {"id": record_id, "type": plan_type,
+                        "from": today.isoformat(), "until": expiry.isoformat(), "purchasedOn": today.isoformat()}
+                    state["planPoints"][record_id] = points
+                state["checkoutOrders"].append(record)
             elif self.path == "/api/orders":
                 ids, member, order_id = body.get("ids"), body.get("member"), body.get("id")
                 if (type(member) is not int or not 0 <= member < 3 or not isinstance(ids, list)
@@ -396,6 +459,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(400, {"error": "訂單編號無效。"})
                 if any(order["id"] == order_id for order in state["checkoutOrders"]):
                     return self.reply(200, {"version": version, "state": state})
+                if any(item in RENTAL_PRODUCTS for item in ids):
+                    return self.reply(400, {"error": "球位方案請直接至 MOONSHOT 櫃檯詢問購買。"})
                 needs_consent = any(item.startswith(("private-", "pair-")) for item in ids)
                 if needs_consent and body.get("termsVersion") != PRIVATE_LESSON_TERMS_VERSION:
                     return self.reply(400, {"error": "請先閱讀並同意個人課使用須知。"})
@@ -464,12 +529,7 @@ class Handler(BaseHTTPRequestHandler):
                 for product in pending:
                     if product not in TOP_UP_PLANS:
                         continue
-                    points, bonus, months = TOP_UP_PLANS[product]
-                    year, month_index = divmod(start.year * 12 + start.month - 1 + months, 12)
-                    month = month_index + 1
-                    expiry = date(year, month, min(start.day, monthrange(year, month)[1]))
-                    credits.append({"product": product, "points": points, "bonus": bonus,
-                                    "from": start.isoformat(), "until": expiry.isoformat()})
+                    credits.append(top_up_credit(product, start))
                 if not credits:
                     return self.reply(400, {"error": "這筆訂單沒有待開通的儲值專案。"})
                 order.update(topUpCredits=credits,

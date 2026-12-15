@@ -264,7 +264,7 @@ function legacyTopUpCatalog() {
     '<div><dt>贈送點數</dt><dd>'+bonus.toLocaleString('zh-TW')+' 點</dd></div>'+
     '<div><dt>1F-1、1F-2</dt><dd>每小時 '+topUpRates[id]+' 點</dd></div>'+
     '<div><dt>有效期限</dt><dd>'+expiry+'</dd></div></dl>'+
-    topUpTerms+'<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button></details>'
+    topUpTerms+rentalPurchaseNotice+'</details>'
   ).join('')+'</div></section>';
 }
 function ticketCatalog() {
@@ -283,9 +283,11 @@ function ticketCatalog() {
       const membership=group==='會員方案';
       return '<details class="panel ticket-card"><summary><strong>'+name+(membership?'':' '+amount)+'</strong><span>'+money(price)+'</span></summary>'+
       intro+facts+(membership?'<p class="hint membership-ticket-note">備註：包含 '+amount+' 練習時數。</p>':'')+terms+
-      '<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button></details>';
+      (ticketAccount(id)==='rental'?rentalPurchaseNotice:
+        '<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button>')+'</details>';
     }).join('')+'</div></section>').join('');
 }
+const rentalPurchaseNotice='<p>請直接至 MOONSHOT 櫃檯詢問與購買。</p>';
 const paymentMethods=[['transfer','匯款'],['cash','現金'],['ichef','iCHEF']];
 const paymentMethodLabel=order=>paymentMethods.find(([id])=>id===order.paymentMethod)?.[1]||'未記錄';
 const receivedAmount=order=>order.receivedAmount??order.total;
@@ -324,7 +326,7 @@ function checkoutTerms() {
 const allCheckoutTermsAccepted=()=>checkoutTerms().every(([version])=>acceptedCheckoutTerms.has(version));
 function cartContent() {
   const total=cart.reduce((sum,id)=>sum+(ticketsById.get(id)?.[5]||0),0);
-  const canCheckout=cart.every(id=>ticketsById.has(id));
+  const canCheckout=cart.every(id=>ticketsById.has(id)&&ticketAccount(id)==='courses');
   const agreement=checkoutTerms().map(([version,title,terms])=>
     '<section class="checkout-terms"><h3>'+title+'</h3>'+terms+
     '<p><label><input type="checkbox" data-checkout-terms="'+version+'" style="width:auto"'+
@@ -340,7 +342,7 @@ function cartContent() {
       (ticketsById.has(id)?money(ticketsById.get(id)[5]):'舊版票券，請重新選購')+
       ' <button type="button" data-cart-remove="'+id+'">移除</button></div></div>').join('')+
       (canCheckout?'<p><strong>合計 '+money(total)+'</strong></p>'+checkoutPaymentDetails()+agreement+'<button type="button" class="primary" data-checkout'+
-        (!allCheckoutTermsAccepted()?' disabled':'')+'>送出試用訂單</button>':''):
+        (!allCheckoutTermsAccepted()?' disabled':'')+'>送出試用訂單</button>':rentalPurchaseNotice+'<p>請先移除購物車中的球位商品或舊版票券。</p>'):
       '<p>購物車目前是空的。</p>'+memberAction('查看票卡','tickets'))+'</section>'+
     (state.checkoutOrders.some(order=>order.member===demoMember)?'<section class="panel"><h2>試用訂單</h2>'+state.checkoutOrders.filter(order=>order.member===demoMember).reverse().map(order=>{
       const ids=Array.isArray(order)?order:order.ids;
@@ -638,7 +640,7 @@ document.addEventListener('click',async event=>{
     refresh();
     get('demo-registration').hidden=false;
     return;
-  } else if(cartAdd&&ticketsById.has(cartAdd)) {
+  } else if(cartAdd&&ticketsById.has(cartAdd)&&ticketAccount(cartAdd)==='courses') {
     if(pending) return;
     if(!cart.includes(cartAdd)) {
       cart.push(cartAdd);
@@ -653,7 +655,7 @@ document.addEventListener('click',async event=>{
     acceptedCheckoutTerms.clear();
     orderDraft=undefined;
   }
-  else if(checkout!==undefined&&cart.length&&cart.every(id=>ticketsById.has(id))) {
+  else if(checkout!==undefined&&cart.length&&cart.every(id=>ticketsById.has(id)&&ticketAccount(id)==='courses')) {
     if(!allCheckoutTermsAccepted()) return;
     const termsVersion=needsPrivateTerms(cart)?privateLessonTermsVersion:undefined;
     const adultTermsVersion=cart.includes('adult-group')?adultGroupTermsVersion:undefined;
@@ -1295,6 +1297,46 @@ function changed(event) {
   refresh();
 }
 let lookupMember;
+const deskRentalDrafts=new Map();
+function deskRentalForm(member) {
+  const draft=deskRentalDrafts.get(member);
+  const products=[...ticketsById].filter(([id])=>ticketAccount(id)==='rental');
+  const product=draft?.product??products[0][0];
+  return '<details class="panel"'+(draft?' open':'')+'><summary>現場發放球位方案</summary>'+
+    '<form data-desk-rental-member="'+member+'">'+select('球位方案','product',
+      products.map(([id,ticket])=>[id,ticketName(id)+' · '+money(ticket[5])]),product)+
+    '<label>iCHEF 單號<input name="reference" required maxlength="80" value="'+escapeHtml(draft?.reference??'')+'"></label>'+
+    '<label>實收金額<input type="number" name="amount" required min="0" step="1" max="'+ticketsById.get(product)[5]+
+    '" value="'+escapeHtml(draft?.amount??ticketsById.get(product)[5])+'"></label>'+
+    '<button type="submit" class="primary">確認已收款並發放</button></form></details>';
+}
+get('member-lookup-detail').addEventListener('input',event=>{
+  const form=event.target.closest('[data-desk-rental-member]');
+  if(!form) return;
+  const member=Number(form.dataset.deskRentalMember);
+  if(event.target.name==='product') {
+    const price=ticketsById.get(form.elements.product.value)[5];
+    form.elements.amount.max=String(price);
+    form.elements.amount.value=String(price);
+  }
+  deskRentalDrafts.set(member,{...Object.fromEntries(new FormData(form))});
+});
+get('member-lookup-detail').addEventListener('submit',async event=>{
+  const form=event.target;
+  if(!form.matches('[data-desk-rental-member]')) return;
+  event.preventDefault();
+  if(role()!=='desk'||pending||revision<0) return;
+  const member=Number(form.dataset.deskRentalMember);
+  const {product,reference,amount}=Object.fromEntries(new FormData(form));
+  const draft=deskRentalDrafts.get(member);
+  const id=draft?.id??crypto.randomUUID();
+  deskRentalDrafts.set(member,{id,product,reference,amount});
+  if(await sharedAction('/api/orders/issue-rental-at-desk',{id,member,product,reference,amount:Number(amount)})) {
+    deskRentalDrafts.delete(member);
+    renderMemberLookup();
+    announce('已登記 iCHEF 入帳並發放 '+ticketName(product)+'。');
+  }
+});
 function renderMemberLookup() {
   const query=get('member-lookup-search').value.trim();
   const results=members.map((name,id)=>({name,id})).filter(({name})=>name.includes(query));
@@ -1323,12 +1365,13 @@ function renderMemberLookup() {
     (planPurchases.length?'<section class="panel"><h2>球位方案購買紀錄</h2>'+
       planPurchases.map(order=>'<div class="row"><strong>'+order.ids.filter(id=>membershipTicketIds.has(id)).map(ticketName).join('、')+
         '</strong><p>下單日 '+order.createdAt.slice(0,10)+' · 確認收款日 '+order.confirmedAt.slice(0,10)+'</p></div>').join('')+'</section>':'')+
-    courseExpiryContent(member)+rentalCreditsContent(member)+topUpAccountContent(member)+
+    deskRentalForm(member)+courseExpiryContent(member)+rentalCreditsContent(member)+topUpAccountContent(member)+
     memberBookingHistory(false,member)+memberBookingHistory(true,member)+
     '<section class="panel"><h2>訂單紀錄</h2>'+
     (orders.length?orders.map(order=>'<div class="row"><strong>'+order.ids.map(ticketName).join('、')+
       '</strong><p>'+order.createdAt.slice(0,10)+' · '+money(order.total)+' · '+orderStatus(order)+'</p>'+
-      (order.confirmedAt?'<p>'+paymentSummary(order)+'</p>':'')+'</div>').join(''):'<p>目前沒有訂單。</p>')+'</section>';
+      (order.confirmedAt?'<p>'+paymentSummary(order)+'</p>':'')+
+      (order.ichefReference?'<p>iCHEF 單號 '+escapeHtml(order.ichefReference)+'</p>':'')+'</div>').join(''):'<p>目前沒有訂單。</p>')+'</section>';
 }
 get('member-lookup-search').addEventListener('input',renderMemberLookup);
 get('member-lookup-results').addEventListener('click',event=>{
@@ -1461,14 +1504,14 @@ function reportData() {
     const date=(order.confirmedAt||order.createdAt).slice(0,10);
     return [
       [date,order.confirmedAt?'實收':'待確認匯款',...info,receivedAmount(order),'',order.confirmedBy||'',
-        order.confirmedAt?paymentMethodLabel(order):'',order.total,order.confirmedAt?order.total-receivedAmount(order):'',order.transferLastFive||''],
-      ...(order.refunds||[]).map(refund=>[refund.date,'退款',...info,refund.amount,refund.reason,refund.recordedBy,'','','',''])
+        order.confirmedAt?paymentMethodLabel(order):'',order.total,order.confirmedAt?order.total-receivedAmount(order):'',order.transferLastFive||'',order.ichefReference||''],
+      ...(order.refunds||[]).map(refund=>[refund.date,'退款',...info,refund.amount,refund.reason,refund.recordedBy,'','','','',order.ichefReference||''])
     ];
   }).filter(row=>inRange(row[0])).sort((a,b)=>b[0].localeCompare(a[0]));
   if(reportFilters.kind==='revenue') return revenueReport(rows);
   const sum=kind=>rows.reduce((total,row)=>total+(row[1]===kind?row[5]:0),0);
   return {
-    filename:account?financialAccounts[account]:'收款對帳', headers:['日期','類型','訂單編號','會員','品項','金額（NT$）','原因','操作人','入帳方式','訂單原價（NT$）','折讓（NT$）','匯款帳號後 5 碼'],
+    filename:account?financialAccounts[account]:'收款對帳', headers:['日期','類型','訂單編號','會員','品項','金額（NT$）','原因','操作人','入帳方式','訂單原價（NT$）','折讓（NT$）','匯款帳號後 5 碼','iCHEF 單號'],
     rows, summary:'實收 '+money(sum('實收'))+' · 退款 '+money(sum('退款'))+' · 淨收 '+money(sum('實收')-sum('退款'))+
       ' · 待確認匯款 '+money(sum('待確認匯款')),
     note:account?'混合訂單依各類商品的票卡原價比例拆分收款與折讓；退款依兩帳實收比例分攤。':''
