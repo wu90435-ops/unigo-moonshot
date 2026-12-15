@@ -1492,6 +1492,20 @@ function paymentForm(order,label) {
     '<button type="submit" class="wide primary">'+label+'</button></form></details>';
 }
 const pairRecipientDrafts=new Map();
+const pairRecipientQueries=new Map();
+function filterPairRecipients(issuance) {
+  const id=issuance.dataset.courseIssuance;
+  const order=state.checkoutOrders.find(order=>order.id===id);
+  const picker=issuance.querySelector('[name=pairRecipient]');
+  const query=(pairRecipientQueries.get(id)??'').trim().toLocaleLowerCase();
+  const results=indexed(members).filter(([id,name])=>id!==order.member&&name.toLocaleLowerCase().includes(query));
+  const selected=pairRecipientDrafts.get(id)??'';
+  const value=results.some(([id])=>String(id)===selected)?selected:'';
+  if(!value) pairRecipientDrafts.delete(id);
+  picker.innerHTML=options([['','請選擇學員',true],...results],value);
+  issuance.querySelector('[data-pair-search-empty]').hidden=results.length>0;
+}
+
 function renderOrders() {
   get('staff-orders').innerHTML=state.checkoutOrders.length?
     state.checkoutOrders.slice().reverse().map(order=>{
@@ -1501,8 +1515,9 @@ function renderOrders() {
       const issueButton=order.confirmedAt&&hasCourses
         ?'<div data-course-issuance="'+order.id+'">'+(needsPair?
           '<p>第一位學員：'+members[order.member]+'（下單會員）</p>'+
-          select('第二位學員','pairRecipient',[['','請選擇學員',true],...indexed(members).filter(([id])=>id!==order.member)],
-            pairRecipientDrafts.get(order.id)??''):'')+
+          '<label>搜尋第二位學員 <input type="search" data-pair-recipient-search placeholder="輸入姓名或部分姓名"></label>'+
+          select('第二位學員','pairRecipient',[],'')+
+          '<p class="hint" data-pair-search-empty role="status" hidden>找不到符合姓名的學員。</p>':'')+
           '<button type="button" class="primary" data-issue-courses="'+order.id+'">'+
           (needsPair?'發放票卡給兩位學員':'發放票卡')+'</button></div>':'';
       const adultStartForm=order.courseIssuedAt&&order.ids.includes('adult-group')
@@ -1524,6 +1539,11 @@ function renderOrders() {
           paymentForm(order,label))+issueButton+issuedRecord+adultStartForm+refundForm(order)+'</div>';
     }).join(''):'<p>目前沒有訂單。</p>';
   for(const [id,message] of adultStartMessages) showAdultStartMessage(id,message);
+  for(const search of get('staff-orders').querySelectorAll('[data-pair-recipient-search]')) {
+    const issuance=search.closest('[data-course-issuance]');
+    search.value=pairRecipientQueries.get(issuance.dataset.courseIssuance)??'';
+    filterPairRecipients(issuance);
+  }
 }
 get('staff-orders').addEventListener('input',event=>{
   const form=event.target.closest('.refund-form');
@@ -1599,6 +1619,12 @@ get('staff-orders').addEventListener('submit',async event=>{
     announce(order?.issuedPoints?'收款已確認，已發放 '+order.issuedPoints+' 點計次券至 '+members[order.member]+' 的帳戶。':'收款已確認。');
   }
 });
+get('staff-orders').addEventListener('input',event=>{
+  if(!event.target.matches('[data-pair-recipient-search]')) return;
+  const issuance=event.target.closest('[data-course-issuance]');
+  pairRecipientQueries.set(issuance.dataset.courseIssuance,event.target.value);
+  filterPairRecipients(issuance);
+});
 get('staff-orders').addEventListener('change',event=>{
   if(event.target.name==='pairRecipient') {
     pairRecipientDrafts.set(event.target.closest('[data-course-issuance]').dataset.courseIssuance,event.target.value);
@@ -1616,6 +1642,7 @@ get('staff-orders').addEventListener('click',async event=>{
   const id=button.dataset.issueCourses;
   if(await sharedAction('/api/orders/issue-courses',{id,pairRecipient:picker?Number(picker.value):undefined})) {
     pairRecipientDrafts.delete(id);
+    pairRecipientQueries.delete(id);
     announce(picker?'一對二票卡已發給兩位學員。':'票卡已發放。');
   }
 });
