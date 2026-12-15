@@ -879,6 +879,9 @@ function refresh() {
     (kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'1F-1、1F-2 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
     (kind==='彈性團班'?'<label>開放名額<input type="number" name="capacity" min="1" max="4" step="1" value="'+
       (Math.min(view.capacity??3,4))+'" required></label>':lesson?studentPicker():'')+
+    (kind==='一對二'?select('一對二課卡持有人','pairMode',[
+      ['separate','兩位各持券'],['representative','一位代表持券']
+    ],view.pairMode??'separate'):'')+
     (wholeDay?'<p class="wide hint">'+(dayStart===undefined?'當天沒有尚未開始的時段。':
       dayConflict?'這段時間已有預約或封鎖，請改用「指定時段」。':
       (kind===publicPauseKind?'暫停自助預約 ':'封鎖 ')+clock(dayStart)+'–'+clock(close))+'</p>':
@@ -1293,6 +1296,7 @@ function renderSchedule(mode) {
       (item.kind==='彈性團班'?'<p>已預約 '+item.students.length+' / '+Math.min(item.capacity,4)+' 位</p>':'')+
       (item.students?.length?(mode==='coach'&&!item.cancelledAt?
         item.students.map(coachStudentDetails).join(''):'<p>'+item.students.map(id=>members[id]).join('、')+'</p>'):'')+
+      (item.pairRepresentative?'<p>兩人上課 · 由代表帳戶扣 1 堂</p>':'')+
       (item.charged?'<p>已扣堂：'+item.charged.map(id=>members[id]).join('、')+'</p>':'')+
       (item.kind==='場租'?'<p>'+ (item.payment==='plan'?'會員方案':isTopUpPayment(item.payment)?'儲值點數':'計次券')+'</p>':'')+
       (cancel?'<button data-cancel="'+item.id+'">'+(refund?'取消並退 '+refund+' 點':originalCost(item)?'取消預約（不退點）':'取消預約')+'</button>':'')+
@@ -1337,7 +1341,8 @@ function changed(event) {
     updateStudentPicker();
     return;
   }
-  view[field.name]=['date','kind','payment'].includes(field.name)?field.value:Number(field.value);
+  if(field.name==='kind') view.pairMode='separate';
+  view[field.name]=['date','kind','payment','pairMode'].includes(field.name)?field.value:Number(field.value);
   announce('');
   refresh();
 }
@@ -1636,9 +1641,9 @@ function filterPairRecipients(issuance) {
   const query=(pairRecipientQueries.get(id)??'').trim().toLocaleLowerCase();
   const results=indexed(members).filter(([id,name])=>id!==order.member&&name.toLocaleLowerCase().includes(query));
   const selected=pairRecipientDrafts.get(id)??'';
-  const value=results.some(([id])=>String(id)===selected)?selected:'';
+  const value=selected==='representative'||results.some(([id])=>String(id)===selected)?selected:'';
   if(!value) pairRecipientDrafts.delete(id);
-  picker.innerHTML=options([['','請選擇學員',true],...results],value);
+  picker.innerHTML=options([['','請選擇發券方式或學員',true],['representative','一位代表持券（只發給下單會員）'],...results],value);
   issuance.querySelector('[data-pair-search-empty]').hidden=results.length>0;
 }
 
@@ -1652,10 +1657,10 @@ function renderOrders() {
         ?'<div data-course-issuance="'+order.id+'">'+(needsPair?
           '<p>第一位學員：'+members[order.member]+'（下單會員）</p>'+
           '<label>搜尋第二位學員 <input type="search" data-pair-recipient-search placeholder="輸入姓名或部分姓名"></label>'+
-          select('第二位學員','pairRecipient',[],'')+
+          select('第二位學員或代表持券','pairRecipient',[],'')+
           '<p class="hint" data-pair-search-empty role="status" hidden>找不到符合姓名的學員。</p>':'')+
           '<button type="button" class="primary" data-issue-courses="'+order.id+'">'+
-          (needsPair?'發放票卡給兩位學員':'發放票卡')+'</button></div>':'';
+          (needsPair?'發放一對二票卡':'發放票卡')+'</button></div>':'';
       const adultStartForm=order.courseIssuedAt&&order.ids.includes('adult-group')
         ?'<form class="adult-start" data-order="'+order.id+'" novalidate><label>成人團班首次上課日期（可先填預定日期）'+
           '<input type="date" name="firstClass" value="'+(adultStartDrafts.get(order.id)??order.adultFirstClass??'')+'" required></label>'+
@@ -1666,7 +1671,8 @@ function renderOrders() {
       const issuedRecord=order.courseIssuedAt
         ?'<p>票卡發放 · '+order.courseIssuedBy+' · '+order.courseIssuedAt.slice(0,16).replace('T',' ')+'</p>'+
           (order.pairRecipient!==undefined?'<p>一對二已發給 '+members[order.member]+'、'+members[order.pairRecipient]+
-            '，各 '+order.pairIssuedLessons+' 堂。</p>':''):'';
+            '，各 '+order.pairIssuedLessons+' 堂。</p>':order.pairRepresentative?
+            '<p>一對二由 '+members[order.member]+' 代表持券，共 '+order.pairIssuedLessons+' 堂。</p>':''):'';
       return '<div class="row"><strong>'+members[order.member]+' · '+money(order.total)+'</strong>'+
         '<p>'+order.ids.map(ticketName).join('、')+'</p><p>下單時間 '+order.createdAt.slice(0,16).replace('T',' ')+'</p>'+
         '<p>'+orderStatus(order)+'</p>'+(order.confirmedAt?'<p>'+paymentSummary(order)+'</p>'+
@@ -1771,15 +1777,18 @@ get('staff-orders').addEventListener('click',async event=>{
   if(!button||pending||role()!=='desk') return;
   const picker=button.closest('[data-course-issuance]').querySelector('[name=pairRecipient]');
   if(picker&&!picker.value) {
-    announce('請先選擇第二位學員。');
+    announce('請先選擇代表持券或第二位學員。');
     picker.focus();
     return;
   }
   const id=button.dataset.issueCourses;
-  if(await sharedAction('/api/orders/issue-courses',{id,pairRecipient:picker?Number(picker.value):undefined})) {
+  const representative=picker?.value==='representative';
+  if(await sharedAction('/api/orders/issue-courses',{
+    id,pairRepresentative:representative,pairRecipient:picker&&!representative?Number(picker.value):undefined
+  })) {
     pairRecipientDrafts.delete(id);
     pairRecipientQueries.delete(id);
-    announce(picker?'一對二票卡已發給兩位學員。':'票卡已發放。');
+    announce(representative?'一對二票卡已發給代表會員。':picker?'一對二票卡已發給兩位學員。':'票卡已發放。');
   }
 });
 get('role').onchange=()=>{
@@ -1792,6 +1801,7 @@ get('role').onchange=()=>{
   blockMode='day';
   studentQuery='';
   view.students=[];
+  view.pairMode='separate';
   view.date=role()==='member'?firstDate:taipei(new Date());
   editId=undefined;
   view.kind=role()==='coach'?'一對一':'場租';
@@ -1855,7 +1865,7 @@ get('form').onsubmit=async event=>{
       return announce('每堂課可安排 1 或 2 小時。');
     }
     if(kind!=='彈性團班') {
-      const count={'一對一':1,'一對二':2,'團體課':view.students.length}[kind];
+      const count={'一對一':1,'一對二':view.pairMode==='representative'?1:2,'團體課':view.students.length}[kind];
       if(count===0||view.students.length!==count) return announce(kind+'須選擇'+(count||'至少一')+'位學員。');
     }
     const window=state.availability[coach+'/'+date];
@@ -1897,6 +1907,7 @@ get('form').onsubmit=async event=>{
       return announce('已請假的學員不能重新加到當天這堂課。');
     }
     Object.assign(item,{coach,students:[...view.students],groupAbsences:existing?.groupAbsences});
+    if(kind==='一對二'&&view.pairMode==='representative') item.pairRepresentative=true;
   }
   if(existing) state.items[state.items.indexOf(existing)]=item;
   else state.items.push(item);
@@ -1934,7 +1945,7 @@ document.addEventListener('click',async event=>{
     } else if(edit&&canEditBooking(item,role())) {
       editId=item.id;
       studentQuery='';
-      view={...view,...item,students:item.students||[],payment:item.payment||'ticket',duration:item.end-item.start};
+      view={...view,...item,students:item.students||[],pairMode:item.pairRepresentative?'representative':'separate',payment:item.payment||'ticket',duration:item.end-item.start};
       staffPage='booking';
       refresh();
       get('booking-panel').scrollIntoView({block:'start'});

@@ -255,6 +255,12 @@ def validate_schedule(items, existing_items):
                 or not 0 <= item["start"] < item["end"] <= 24):
             return False
         previous = existing_by_id.get(item["id"], {})
+        if item.get("pairRepresentative") is True:
+            students = item.get("students")
+            if (item.get("kind") != "一對二" or not isinstance(students, list) or len(students) != 1
+                    or type(students[0]) is not int or not 0 <= students[0] < 3
+                    or any(charged not in students for charged in item.get("charged", []))):
+                return False
         if (item.get("flexEnrollments", []) != previous.get("flexEnrollments", [])
                 or item.get("groupAbsences", []) != previous.get("groupAbsences", [])):
             return False
@@ -315,7 +321,7 @@ BOOKING_KINDS = {"場租", "一對一", "一對二", "團體課", "彈性團班"
 
 def booking_snapshots(items):
     keys = ("id", "kind", "date", "court", "start", "end", "member", "students", "coach",
-            "payment", "planId", "cost", "refundedPoints", "cancelledAt", "cancellationReason",
+            "payment", "planId", "pairRepresentative", "cost", "refundedPoints", "cancelledAt", "cancellationReason",
             "groupAbsences", "flexEnrollments", "charged")
     return {item["id"]: {key: item[key] for key in keys if key in item}
             for item in items if item.get("kind") in BOOKING_KINDS}
@@ -590,11 +596,14 @@ class Handler(BaseHTTPRequestHandler):
                 pair_products = [product for product in pending if product.startswith("pair-") and product in COURSE_LESSONS]
                 if pair_products:
                     partner = body.get("pairRecipient")
-                    if type(partner) is not int or not 0 <= partner < len(state["lessons"]) or partner == member:
-                        return self.reply(400, {"error": "請選擇與下單會員不同的第二位學員。"})
                     pair_lessons = sum(COURSE_LESSONS[product] for product in pair_products)
-                    state["lessons"][partner] += pair_lessons
-                    order.update(pairRecipient=partner, pairIssuedLessons=pair_lessons, pairIssuedProducts=pair_products)
+                    if body.get("pairRepresentative") is True and partner is None:
+                        order.update(pairRepresentative=True, pairIssuedLessons=pair_lessons)
+                    else:
+                        if type(partner) is not int or not 0 <= partner < len(state["lessons"]) or partner == member:
+                            return self.reply(400, {"error": "請選擇代表持券或不同的第二位學員。"})
+                        state["lessons"][partner] += pair_lessons
+                        order.update(pairRecipient=partner, pairIssuedLessons=pair_lessons, pairIssuedProducts=pair_products)
                 state["lessons"][member] += lessons
                 state.setdefault("flexPoints", [0, 0, 0])[member] += flex_points
                 order.update(
