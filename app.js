@@ -1523,8 +1523,9 @@ function reportData() {
   if(reportFilters.kind==='revenue') return revenueReport(rows);
   const sum=kind=>rows.reduce((total,row)=>total+(row[1]===kind?row[5]:0),0);
   return {
-    filename:account?financialAccounts[account]:'收款對帳', headers:['日期','類型','訂單編號','會員','品項','金額（NT$）','原因','操作人','入帳方式','訂單原價（NT$）','折讓（NT$）','匯款帳號後 5 碼','iCHEF 單號'],
-    rows, summary:'實收 '+money(sum('實收'))+' · 退款 '+money(sum('退款'))+' · 淨收 '+money(sum('實收')-sum('退款'))+
+    filename:account?financialAccounts[account]:'收款對帳', headers:['日期','類型','訂單編號','會員','品項','金額（NT$）','原因','操作人','入帳方式','訂單原價（NT$）','折讓（NT$）','匯款帳號後 5 碼',...(account==='courses'?[]:['iCHEF 單號'])],
+    rows:account==='courses'?rows.map(row=>row.slice(0,-1)):rows,
+    summary:'實收 '+money(sum('實收'))+' · 退款 '+money(sum('退款'))+' · 淨收 '+money(sum('實收')-sum('退款'))+
       ' · 待確認匯款 '+money(sum('待確認匯款')),
     note:account?'混合訂單依各類商品的票卡原價比例拆分收款與折讓；退款依兩帳實收比例分攤。':''
   };
