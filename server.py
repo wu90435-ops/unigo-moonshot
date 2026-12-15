@@ -1,6 +1,7 @@
 import argparse
 from calendar import monthrange
 from contextlib import closing, contextmanager
+from copy import deepcopy
 import json
 import os
 import sqlite3
@@ -309,6 +310,42 @@ def validate_schedule(items, existing_items):
                                          or item.get("cancellationReason") == "未成班") for item in existing_items)
 
 
+BOOKING_KINDS = {"場租", "一對一", "一對二", "團體課", "彈性團班"}
+
+
+def booking_snapshots(items):
+    keys = ("id", "kind", "date", "court", "start", "end", "member", "students", "coach",
+            "payment", "planId", "cost", "refundedPoints", "cancelledAt", "cancellationReason",
+            "groupAbsences", "flexEnrollments", "charged")
+    return {item["id"]: {key: item[key] for key in keys if key in item}
+            for item in items if item.get("kind") in BOOKING_KINDS}
+
+
+def append_booking_history(state, previous):
+    current = booking_snapshots(state["items"])
+    events = []
+    stamp = datetime.now(TAIPEI).isoformat(timespec="seconds")
+    for key in dict.fromkeys((*previous, *current)):
+        before, after = previous.get(key), current.get(key)
+        if before == after:
+            continue
+        if before is None:
+            action = "新增預約"
+        elif after is None or (after.get("cancelledAt") and not before.get("cancelledAt")):
+            action = "取消預約"
+        elif any(before.get(field) != after.get(field) for field in ("date", "court", "start", "end")):
+            action = "預約改期"
+        elif before.get("students") != after.get("students"):
+            action = "學員名單異動"
+        elif before.get("charged") != after.get("charged"):
+            action = "課後扣堂"
+        else:
+            action = "更新預約"
+        events.append({"at": stamp, "action": action, "before": before, "after": after})
+    if events:
+        state.setdefault("bookingHistory", []).extend(events)
+
+
 @contextmanager
 def booking_store(database, database_url=None, write=False):
     if database_url:
@@ -383,6 +420,7 @@ class Handler(BaseHTTPRequestHandler):
             db, table, placeholder, lock = store
             version, data = db.execute(f"select version, data from {table} where id=1{lock}").fetchone()
             state = json.loads(data)
+            previous_bookings = deepcopy(booking_snapshots(state["items"]))
             if self.path == "/api/state":
                 if body.get("version") != version:
                     return self.reply(409, {"version": version, "state": state,
@@ -609,6 +647,7 @@ class Handler(BaseHTTPRequestHandler):
                 order["adultFirstClass"] = first_class.isoformat()
             else:
                 return self.reply(404, {"error": "查無功能。"})
+            append_booking_history(state, previous_bookings)
             version += 1
             db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
                        (version, json.dumps(state, ensure_ascii=False)))

@@ -90,7 +90,10 @@ async function sharedAction(path,body) {
   refresh();
   return succeeded;
 }
-const save=()=>sharedAction('/api/state',{version:revision,state});
+const save=()=> {
+  const {points,lessons,items,availability,memberships,planPoints}=state;
+  return sharedAction('/api/state',{version:revision,state:{points,lessons,items,availability,memberships,planPoints}});
+};
 async function syncState(force=false) {
   if(pending&&!force) return;
   try {
@@ -431,6 +434,36 @@ function bookingStatus(item,now) {
   if(at(item.date,item.end)<=now) return '時段已結束';
   return at(item.date,item.start)<=now?'進行中':'即將開始';
 }
+function bookingSnapshotText(item) {
+  if(!item) return '—';
+  return bookingKindLabel(item.kind)+' · '+item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court];
+}
+function bookingSnapshotMembers(item) {
+  if(!item) return [];
+  return item.kind==='場租'?[item.member]:item.students??[];
+}
+function ticketUsage(item,member) {
+  return item?.kind==='場租'&&(!item.payment||item.payment==='ticket')&&
+    (member===undefined||item.member===member)?originalCost(item)-(item.refundedPoints??0):0;
+}
+function ticketChangeText(change) {
+  return change<0?'扣 '+(-change)+' 點':change>0?'退回 '+change+' 點':'無計次券點數異動';
+}
+function memberBookingChanges(rental,member) {
+  const matches=item=>item&&(item.kind==='場租')===rental&&bookingSnapshotMembers(item).includes(member);
+  const changes=(state.bookingHistory??[]).filter(event=>matches(event.before)||matches(event.after)).reverse();
+  if(!changes.length) return '';
+  return '<details class="ticket-rule"><summary>查看逐筆異動（'+changes.length+' 筆）</summary>'+
+    changes.map(({at:stamp,action,before,after})=>{
+      const old=matches(before)?before:null;
+      const next=matches(after)?after:null;
+      const delta=ticketUsage(old,member)-ticketUsage(next,member);
+      return '<div class="row"><strong>'+action+'</strong><p>'+stamp.slice(0,19).replace('T',' ')+
+        (rental?' · '+ticketChangeText(delta):'')+'</p>'+
+        (old?'<p>異動前 '+bookingSnapshotText(old)+'</p>':'')+
+        (next?'<p>異動後 '+bookingSnapshotText(next)+'</p>':'')+'</div>';
+    }).join('')+'</details>';
+}
 function memberBookingHistory(rental, member=demoMember) {
   const now=Date.now();
   const bookings=state.items.flatMap(item=>{
@@ -454,7 +487,7 @@ function memberBookingHistory(rental, member=demoMember) {
         '<p>'+item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+
         (isClass(item.kind)?' · '+memberCoachLabel(item):'')+'</p>'+
         (item.kind==='場租'?'<p>原扣 '+originalCost(item)+' 點</p>':'')+cancellation+'</div>';
-    }).join(''):'<p>目前沒有預約紀錄。</p>')+'</section>';
+    }).join('') :'<p>目前沒有預約紀錄。</p>')+memberBookingChanges(rental,member)+'</section>';
 }
 function courseExpiryContent(member=demoMember) {
   const today=taipei(new Date());
@@ -1499,6 +1532,18 @@ function orderAccountShare(order,account) {
 function reportData() {
   const inRange=date=>(!reportFilters.from||date>=reportFilters.from)&&(!reportFilters.to||date<=reportFilters.to);
   if(reportFilters.kind==='coach') return coachLessonReport(inRange);
+  if(reportFilters.kind==='booking-history') {
+    const events=(state.bookingHistory??[]).filter(event=>inRange(event.at.slice(0,10))).reverse();
+    return {
+      filename:'預約異動紀錄', headers:['操作時間','異動','預約編號','異動前人員','異動後人員','異動前','異動後','計次券點數異動'],
+      rows:events.map(({at:stamp,action,before,after})=>[stamp,action,(after??before).id,
+        bookingSnapshotMembers(before).map(member=>members[member]).join('、'),
+        bookingSnapshotMembers(after).map(member=>members[member]).join('、'),
+        bookingSnapshotText(before),bookingSnapshotText(after),
+        ticketChangeText(ticketUsage(before)-ticketUsage(after))]),
+      summary:'共 '+events.length+' 筆異動'
+    };
+  }
   if(reportFilters.kind==='schedule') {
     const items=state.items.filter(item=>inRange(item.date)).sort((a,b)=>a.date.localeCompare(b.date)||a.start-b.start);
     return {
@@ -1534,7 +1579,7 @@ function renderReports() {
   const report=reportData();
   const invalid=reportFilters.from&&reportFilters.to&&reportFilters.from>reportFilters.to;
   get('staff-reports').innerHTML='<form id="report-filters">'+
-    select('報表類型','kind',[['finance','收款對帳'],...Object.entries(financialAccounts),['schedule','預約紀錄'],['coach','教練堂數'],['revenue','營業額']],reportFilters.kind)+
+    select('報表類型','kind',[['finance','收款對帳'],...Object.entries(financialAccounts),['schedule','預約紀錄'],['booking-history','預約異動紀錄'],['coach','教練堂數'],['revenue','營業額']],reportFilters.kind)+
     '<label>開始日期<input type="date" name="from" value="'+reportFilters.from+'"></label>'+
     '<label>結束日期<input type="date" name="to" value="'+reportFilters.to+'"></label>'+
     '<button type="button" class="primary" data-download-report'+(invalid||!report.rows.length?' disabled':'')+'>下載 CSV</button></form>'+
