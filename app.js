@@ -874,12 +874,18 @@ calendarBookingDialog.className='panel';
 calendarBookingDialog.style.maxWidth='min(92vw, 520px)';
 calendarBookingDialog.setAttribute('aria-labelledby','calendar-booking-title');
 document.body.append(calendarBookingDialog);
+function coachStudentDetails(member) {
+  return '<details class="ticket-rule"><summary>'+members[member]+'</summary>'+
+    '<p>剩餘課程堂數 '+state.lessons[member]+' 堂</p>'+
+    '<p>彈性團班餘額 '+(state.flexPoints?.[member]??0)+' 點</p>'+
+    courseExpiryContent(member)+'</details>';
+}
 function showCalendarBooking(item,mode) {
   const withRoster=mode==='desk'||(isClass(item.kind)&&item.coach===view.coach);
   const people=item.kind==='場租'?[item.member]:item.students??[];
   const names=withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
     (mode==='desk'?'<button type="button" data-calendar-member="'+member+'">'+members[member]+'</button>':
-      members[member]+' · 剩餘 '+(item.kind==='彈性團班'?(state.flexPoints?.[member]??0)+' 點':state.lessons[member]+' 堂'))+
+      coachStudentDetails(member))+
     '</li>').join('')+'</ul>':'';
   calendarBookingDialog.innerHTML='<h2 id="calendar-booking-title">'+bookingKindLabel(item.kind)+'</h2>'+
     '<p>'+item.date+' · '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+'</p>'+
@@ -1232,7 +1238,8 @@ function renderSchedule(mode) {
         '<p>取消紀錄：'+item.flexEnrollments.filter(entry=>entry.cancelledAt).map(entry=>members[entry.member]+
         (entry.returnedPoints?'（已退點）':'（未退點）')).join('、')+'</p>':'')+
       (item.kind==='彈性團班'?'<p>已預約 '+item.students.length+' / '+Math.min(item.capacity,4)+' 位</p>':'')+
-      (item.students?'<p>'+item.students.map(id=>members[id]).join('、')+'</p>':'')+
+      (item.students?.length?(mode==='coach'&&!item.cancelledAt?
+        item.students.map(coachStudentDetails).join(''):'<p>'+item.students.map(id=>members[id]).join('、')+'</p>'):'')+
       (item.charged?'<p>已扣堂：'+item.charged.map(id=>members[id]).join('、')+'</p>':'')+
       (item.kind==='場租'?'<p>'+ (item.payment==='plan'?'會員方案':isTopUpPayment(item.payment)?'儲值點數':'計次券')+'</p>':'')+
       (cancel?'<button data-cancel="'+item.id+'">'+(refund?'取消並退 '+refund+' 點':originalCost(item)?'取消預約（不退點）':'取消預約')+'</button>':'')+
