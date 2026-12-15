@@ -305,7 +305,7 @@ function checkoutPaymentDetails() {
   return '<div class="checkout-payment"><h3>付款方式</h3><dl class="ticket-facts">'+
     '<div><dt>匯款</dt><dd><ul class="bank-details">'+
     '<li>銀行｜玉山銀行（808）</li><li>分行｜佳里分行</li>'+
-    '<li>戶名｜李佳玲</li><li>帳號｜0428-979-066999</li></ul>'+
+    '<li>帳號｜0428-979-066999</li></ul>'+
     '<p>匯款完成後，請透過官方 LINE 傳送匯款截圖，或提供付款帳號後 5 碼，供櫃檯核對。</p></dd></div>'+
     '<div><dt>現金</dt><dd>請到現場櫃檯付款，並告知會員姓名及訂單。</dd></div></dl>'+
     '<p class="hint">櫃檯確認收款並發放後，可到「我的帳戶」查看課卡、點數或球位方案。</p></div>';
