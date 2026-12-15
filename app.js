@@ -866,6 +866,41 @@ function calendarEventKind(item) {
   const kind=bookingKindLabel(item.kind);
   return calendarEventTitle(item)===kind?'':kind+' · ';
 }
+function calendarBookingButton(item, label, className='') {
+  return '<button type="button" class="'+className+'" data-calendar-booking="'+item.id+'">'+label+'</button>';
+}
+const calendarBookingDialog=document.createElement('dialog');
+calendarBookingDialog.className='panel';
+calendarBookingDialog.style.maxWidth='min(92vw, 520px)';
+calendarBookingDialog.setAttribute('aria-labelledby','calendar-booking-title');
+document.body.append(calendarBookingDialog);
+function showCalendarBooking(item,mode) {
+  const withRoster=mode==='desk'||(isClass(item.kind)&&item.coach===view.coach);
+  const people=item.kind==='場租'?[item.member]:item.students??[];
+  const names=withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
+    (mode==='desk'?'<button type="button" data-calendar-member="'+member+'">'+members[member]+'</button>':
+      members[member]+' · 剩餘 '+(item.kind==='彈性團班'?(state.flexPoints?.[member]??0)+' 點':state.lessons[member]+' 堂'))+
+    '</li>').join('')+'</ul>':'';
+  calendarBookingDialog.innerHTML='<h2 id="calendar-booking-title">'+bookingKindLabel(item.kind)+'</h2>'+
+    '<p>'+item.date+' · '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+'</p>'+
+    (isClass(item.kind)?'<p>教練 '+(coaches[item.coach]||'未指定')+'</p>':'')+names+
+    (canEditBooking(item,mode)?'<button type="button" data-edit="'+item.id+'">修改時間</button> ':'')+
+    '<button type="button" data-close-calendar-booking>關閉</button>';
+  calendarBookingDialog.showModal();
+}
+calendarBookingDialog.addEventListener('click',event=>{
+  const button=event.target.closest('button');
+  if(!button) return;
+  const {calendarMember,closeCalendarBooking,edit}=button.dataset;
+  if(closeCalendarBooking!==undefined||edit) calendarBookingDialog.close();
+  if(calendarMember===undefined||role()!=='desk') return;
+  calendarBookingDialog.close();
+  get('member-lookup-search').value='';
+  lookupMember=Number(calendarMember);
+  staffPage='member-lookup';
+  refresh();
+  get('title').scrollIntoView({block:'start'});
+});
 function calendarOverview() {
   const dates=calendarPeriod(view.date);
   const today=taipei(new Date());
@@ -880,7 +915,8 @@ function calendarOverview() {
           const items=entries[date]||[];
           return '<td class="'+(date.slice(0,7)===view.date.slice(0,7)?'':'other-month')+'">'+
             dayButton(date,Number(date.slice(-2)))+
-            items.slice(0,2).map(item=>'<div class="month-event"><strong>'+calendarEventTitle(item)+'</strong><div>'+calendarEventKind(item)+clock(item.start)+' · '+courts[item.court]+'</div></div>').join('')+
+            items.slice(0,2).map(item=>calendarBookingButton(item,'<strong>'+calendarEventTitle(item)+
+              '</strong><span>'+calendarEventKind(item)+clock(item.start)+' · '+courts[item.court]+'</span>','month-event')).join('')+
             (items.length>2?dayButton(date,'另有 '+(items.length-2)+' 筆'):'')+'</td>';
         }).join('')+'</tr>').join('')+'</tbody></table></div>';
   }
@@ -890,8 +926,8 @@ function calendarOverview() {
     return '<tr><th scope="row">'+clock(hour)+'</th>'+dates.map(date=>{
       const items=(entries[date]||[]).filter(item=>Math.floor(item.start)===hour);
       return '<td>'+items.map(item=>
-        '<button type="button" class="week-event" data-calendar-date="'+date+'"><strong>'+calendarEventTitle(item)+
-        '</strong><span>'+calendarEventKind(item)+courts[item.court]+'</span><span>'+clock(item.start)+'–'+clock(item.end)+'</span></button>').join('')+'</td>';
+        calendarBookingButton(item,'<strong>'+calendarEventTitle(item)+
+        '</strong><span>'+calendarEventKind(item)+courts[item.court]+'</span><span>'+clock(item.start)+'–'+clock(item.end)+'</span>','week-event')).join('')+'</td>';
     }).join('')+'</tr>';
   });
   return '<div class="calendar-scroll" tabindex="0" aria-label="週行事曆"><table class="week-table"><thead><tr><th scope="col">時間</th>'+
@@ -918,9 +954,7 @@ function renderCalendar(mode) {
           const detail=isClass(item.kind)?coaches[item.coach]:'';
           const label='<strong>'+calendarEventTitle(item)+'</strong><span>'+calendarEventKind(item)+clock(item.start)+'–'+clock(item.end)+'</span>'+
             (detail&&item.start>=hour?'<span>'+detail+'</span>':'');
-          const editable=canEditBooking(item,mode);
-          return '<div class="hour-event '+type+'">'+(editable?
-            '<button type="button" data-edit="'+item.id+'" aria-label="修改 '+court+' '+clock(item.start)+' '+calendarEventTitle(item)+'">'+label+'</button>':label)+'</div>';
+          return '<div class="hour-event '+type+'">'+calendarBookingButton(item,label)+'</div>';
         }).join('')+'</td>';
       }
       const elapsed=at(view.date,hour)<=Date.now();
@@ -938,7 +972,8 @@ function renderCalendar(mode) {
   const tabs=[['day','日'],['week','週'],['month','月']].map(([id,label])=>
     '<button type="button" data-calendar-mode="'+id+'" aria-pressed="'+(calendarMode===id)+'">'+label+'</button>').join('');
   panel.innerHTML='<div class="calendar-header"><div><h2>'+dayTitle+'</h2><p class="calendar-hours">'+operatingHours+'</p></div>'+
-    '<div class="calendar-nav"><div class="calendar-tabs" aria-label="行事曆檢視">'+tabs+'</div><button type="button" data-calendar-day="-1" aria-label="前一'+unit+'">‹</button>'+
+    '<div class="calendar-nav">'+(mode==='coach'?select('教練','calendar-coach',indexed(coaches),view.coach):'')+
+    '<div class="calendar-tabs" aria-label="行事曆檢視">'+tabs+'</div><button type="button" data-calendar-day="-1" aria-label="前一'+unit+'">‹</button>'+
     '<input aria-label="行事曆日期" type="date" id="calendar-date" value="'+view.date+'">'+
     '<button type="button" data-calendar-day="1" aria-label="後一'+unit+'">›</button>'+
     '<button type="button" data-calendar-day="0">今天</button></div></div>'+
@@ -979,8 +1014,9 @@ function positionNowLine() {
 setInterval(positionNowLine,15000);
 window.addEventListener('resize',positionNowLine);
 get('calendar').addEventListener('change',event=>{
-  if(event.target.id!=='calendar-date'||!event.target.value) return;
-  view.date=event.target.value;
+  if(event.target.name==='calendar-coach'&&role()==='coach') view.coach=Number(event.target.value);
+  else if(event.target.id==='calendar-date'&&event.target.value) view.date=event.target.value;
+  else return;
   blockHours.clear();
   editId=undefined;
   refresh();
@@ -988,6 +1024,11 @@ get('calendar').addEventListener('change',event=>{
 get('calendar').addEventListener('click',event=>{
   const button=event.target.closest('button');
   if(!button) return;
+  if(button.dataset.calendarBooking) {
+    const item=state.items.find(entry=>entry.id===button.dataset.calendarBooking);
+    if(item&&!item.cancelledAt&&role()!=='member') showCalendarBooking(item,role());
+    return;
+  }
   const {calendarDay,calendarCourt,calendarHour,calendarMode:nextMode,calendarDate:chosenDay}=button.dataset;
   blockHours.clear();
   if(nextMode||chosenDay) {
