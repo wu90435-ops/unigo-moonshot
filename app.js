@@ -4,7 +4,7 @@ const isBlock=kind=>kind==='封鎖'||kind===publicPauseKind;
 const bookingKindLabel=kind=>kind==='場租'?'預約球位':kind===publicPauseKind?'僅暫停會員自助預約':kind;
 const courts = ['1F-1','1F-2','VIP','2F-1','2F-2'];
 const members = ['林小宇','陳小晴','王子安'];
-const coaches = ['叢宇教練','震宇教練'];
+const coaches = ['叢宇教練','震宇教練','Lenna 教練'];
 const taipei = date => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',dateStyle:'short'}).format(date);
 const taipeiTime = new Intl.DateTimeFormat('en-GB',{
   hour:'2-digit',minute:'2-digit',timeZone:'Asia/Taipei'
@@ -123,8 +123,10 @@ const ticketGroups=[
   ['教練課', '', [
     ['private-cong','叢宇教練一對一','10 堂','1 點','6 個月',30000],
     ['private-zhen','震宇教練一對一','10 堂','1 點','6 個月',26000],
+    ['private-lenna','Lenna 一對一','10 堂','1 點','6 個月',20000],
     ['pair-cong','叢宇教練一對二','10 堂','1 點','6 個月',36000],
-    ['pair-zhen','震宇教練一對二','10 堂','1 點','6 個月',32000]
+    ['pair-zhen','震宇教練一對二','10 堂','1 點','6 個月',32000],
+    ['pair-lenna','Lenna 一對二','10 堂','1 點','6 個月',24000]
   ]],
   ['成人團班', '團班由教練安排，請透過官方 LINE 詢問課程與報名。', [
     ['adult-group','成人團班','10 堂','1 點','84 天',10000]
@@ -367,6 +369,15 @@ const coachProfiles = [
       'UNIGO認證A級專業教練',
       'TRACKMAN認證教練',
       'TPI高爾夫認證'
+    ]
+  },
+  {
+    name:'Lenna',
+    credentials:[
+      '中華民國高爾夫協會C級教練證',
+      'UNIGO認證C級專業教練',
+      'TPI高爾夫認證',
+      '體適能C級教練'
     ]
   }
 ];

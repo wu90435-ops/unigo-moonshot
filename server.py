@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 TAIPEI = timezone(timedelta(hours=8))
 RENTAL_PACKS = {"rental-20": (20, 16000), "rental-40": (40, 30000),
                 "rental-60": (60, 42000), "rental-100": (100, 60000)}
-COURSE_LESSONS = {"private-cong": 10, "private-zhen": 10, "pair-cong": 10, "pair-zhen": 10, "adult-group": 10}
+COURSE_LESSONS = {"private-cong": 10, "private-zhen": 10, "pair-cong": 10, "pair-zhen": 10, "private-lenna": 10, "pair-lenna": 10, "adult-group": 10}
 COURSE_POINTS = {"flex-20": 20, "flex-40": 40, "flex-60": 60, "flex-100": 100}
 FLEX_DAYS = {"flex-20": 30, "flex-40": 60, "flex-60": 90, "flex-100": 120}
 TOP_UP_PLANS = {
@@ -25,6 +25,7 @@ PRIVATE_LESSON_TERMS_VERSION = "private-lessons-v1"
 ADULT_GROUP_TERMS_VERSION = "adult-group-v1"
 PRICES = {
     "private-cong": 30000, "private-zhen": 26000, "pair-cong": 36000, "pair-zhen": 32000,
+    "private-lenna": 20000, "pair-lenna": 24000,
     "adult-group": 10000, "flex-20": 3000, "flex-40": 5000, "flex-60": 7200,
     "flex-100": 11500, "monthly-6": 4280, "quarterly-8": 12000, "monthly-10": 45600,
     **{key: points for key, (points, _, _) in TOP_UP_PLANS.items()},
