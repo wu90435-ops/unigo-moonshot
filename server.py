@@ -402,6 +402,18 @@ class Handler(BaseHTTPRequestHandler):
                 needs_adult_terms = "adult-group" in ids
                 if needs_adult_terms and body.get("adultTermsVersion") != ADULT_GROUP_TERMS_VERSION:
                     return self.reply(400, {"error": "請先閱讀並同意成人團班課程使用須知。"})
+                required_versions = []
+                for products, terms_version, title in (
+                    (COURSE_POINTS, "flex-group-v1", "彈性團班使用須知"),
+                    (("monthly-6", "quarterly-8", "monthly-10"), "rental-membership-v1", "會員方案使用須知"),
+                    (TOP_UP_PLANS, "top-up-v1", "儲值會員使用須知"),
+                ):
+                    if not any(product in products for product in ids):
+                        continue
+                    accepted_versions = body.get("acceptedTermsVersions")
+                    if not isinstance(accepted_versions, list) or terms_version not in accepted_versions:
+                        return self.reply(400, {"error": f"請先閱讀並同意{title}。"})
+                    required_versions.append(terms_version)
                 created_at = datetime.now(TAIPEI).isoformat(timespec="seconds")
                 order = {"id": order_id, "ids": ids, "member": member,
                          "total": sum(PRICES[item] for item in ids), "createdAt": created_at}
@@ -409,6 +421,8 @@ class Handler(BaseHTTPRequestHandler):
                     order.update(termsVersion=PRIVATE_LESSON_TERMS_VERSION, termsAcceptedAt=created_at)
                 if needs_adult_terms:
                     order.update(adultTermsVersion=ADULT_GROUP_TERMS_VERSION, adultTermsAcceptedAt=created_at)
+                if required_versions:
+                    order.update(acceptedTermsVersions=required_versions, checkoutTermsAcceptedAt=created_at)
                 state["checkoutOrders"].append(order)
             elif self.path == "/api/orders/confirm":
                 order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)

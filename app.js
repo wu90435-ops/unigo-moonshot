@@ -245,8 +245,7 @@ const rentalMembershipTerms =
   '<li>當月未用完的時數不累積。</li>'+
   '<li>可攜伴，同行朋友每人每小時NT$200。</li>'+
   '</ul></details>';
-function legacyTopUpCatalog() {
-  const rules=
+const topUpTerms =
     '<details class="ticket-rule"><summary>預約與取消規定</summary><ul>'+
     '<li>預約球位後，若於當日取消或未到場，將扣收包廂費用的 30%。</li>'+
     '<li>於預約日前一天或更早取消，免收取消費。</li></ul></details>'+
@@ -258,13 +257,14 @@ function legacyTopUpCatalog() {
     '<li>退費範圍以實際支付的儲值金為限，贈送點數不列入退費金額。辦理退費另收 NT$300 手續費。</li></ul></details>'+
     '<details class="ticket-rule"><summary>其他規定</summary><ul>'+
     '<li>本公司保有修正、暫停與終止本卡、儲值及課程之權利。</li></ul></details>';
+function legacyTopUpCatalog() {
   return '<section><h2>儲值專案</h2><div class="member-grid">'+topUpTickets.map(([id,name,amount,bonus,expiry,price])=>
     '<details class="panel ticket-card"><summary><strong>'+name+'</strong><span>'+money(price)+'</span></summary>'+
     '<dl class="ticket-facts"><div><dt>儲值點數</dt><dd>'+amount+'</dd></div>'+
     '<div><dt>贈送點數</dt><dd>'+bonus.toLocaleString('zh-TW')+' 點</dd></div>'+
     '<div><dt>1F-1、1F-2</dt><dd>每小時 '+topUpRates[id]+' 點</dd></div>'+
     '<div><dt>有效期限</dt><dd>'+expiry+'</dd></div></dl>'+
-    rules+'<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button></details>'
+    topUpTerms+'<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button></details>'
   ).join('')+'</div></section>';
 }
 function ticketCatalog() {
@@ -316,6 +316,9 @@ function checkoutTerms() {
   const sections=[];
   if(needsPrivateTerms(cart)) sections.push([privateLessonTermsVersion,'個人課使用須知',privateLessonTerms]);
   if(cart.includes('adult-group')) sections.push([adultGroupTermsVersion,'成人團班課程使用須知',adultGroupTerms]);
+  if(cart.some(id=>id.startsWith('flex-'))) sections.push(['flex-group-v1','彈性團班使用須知',flexibleGroupTerms]);
+  if(cart.some(id=>membershipTicketIds.has(id))) sections.push(['rental-membership-v1','月繳／季繳／年繳會員方案使用須知',rentalMembershipTerms]);
+  if(cart.some(id=>id.startsWith('top-up-'))) sections.push(['top-up-v1','儲值會員使用須知',topUpTerms]);
   return sections;
 }
 const allCheckoutTermsAccepted=()=>checkoutTerms().every(([version])=>acceptedCheckoutTerms.has(version));
@@ -651,7 +654,8 @@ document.addEventListener('click',async event=>{
     orderDraft ??= crypto.randomUUID();
     button.disabled=true;
     button.textContent='訂單送出中…';
-    if(!await sharedAction('/api/orders',{id:orderDraft,ids:cart,member:demoMember,termsVersion,adultTermsVersion})) return;
+    if(!await sharedAction('/api/orders',{id:orderDraft,ids:cart,member:demoMember,termsVersion,adultTermsVersion,
+      acceptedTermsVersions:checkoutTerms().map(([version])=>version)})) return;
     submittedOrderId=orderDraft;
     orderDraft=undefined;
     cart=[];
