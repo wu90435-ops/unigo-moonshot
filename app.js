@@ -235,6 +235,12 @@ const flexibleGroupTerms =
   '<li>若因本單位因素致學員無法於有效期限內使用點數，將協助辦理效期展延或退費。</li>'+
   '<li>退款完成後，已申請退費之點數將自學員帳戶中扣除。</li>'+
   '</ol></details>';
+const rentalPackRefundTerms =
+  '<details class="ticket-rule"><summary>退費規定</summary><ul>'+
+  '<li>以原購買金額為基礎，按已使用次數乘以開放打位原價，扣除已使用的費用。</li>'+
+  '<li>剩餘未使用計次券金額，再扣除20%退費手續費。</li>'+
+  '<li>最終退款金額以實際計算結果為準，並依相關法令規定辦理。</li></ul>'+
+  '<p>退費計算公式</p><p><strong>（原購買金額－已使用次數 × 開放打位原價）× 80%</strong></p></details>';
 const rentalMembershipTerms =
   '<details class="ticket-rule"><summary>使用規定</summary><ul>'+
   '<li>1F-1、1F-2每小時扣1點，VIP包廂每小時扣3點。</li>'+
@@ -279,7 +285,7 @@ function ticketCatalog() {
       const flexible=id.startsWith('flex-');
       const coachLesson=group==='教練課';
       const terms=coachLesson?privateLessonTerms:id==='adult-group'?adultGroupTerms:flexible?flexibleGroupTerms:group==='會員方案'?rentalMembershipTerms:
-        '<details class="ticket-rule"><summary>使用規定</summary><ul><li>'+rule+'</li></ul></details>';
+        '<details class="ticket-rule"><summary>使用規定</summary><ul><li>'+rule+'</li></ul></details>'+rentalPackRefundTerms;
       const intro=coachLesson
         ?'<p><strong>購買課程前，請先透過官方 LINE 諮詢，確認課程安排後，將由教練協助預約。</strong></p>'
         :id==='adult-group'?'<p>'+rule+'</p>':'';
