@@ -19,8 +19,8 @@ RENTAL_MEMBERSHIPS = {
 }
 RENTAL_PRODUCTS = {*RENTAL_PACKS, *RENTAL_MEMBERSHIPS}
 COURSE_LESSONS = {"private-cong": 10, "private-zhen": 10, "pair-cong": 10, "pair-zhen": 10, "private-lenna": 10, "pair-lenna": 10, "adult-group": 10}
-COURSE_POINTS = {"flex-20": 20, "flex-40": 40, "flex-60": 60, "flex-100": 100}
-FLEX_DAYS = {"flex-20": 30, "flex-40": 60, "flex-60": 90, "flex-100": 120}
+COURSE_POINTS = {"flex-20": 20, "flex-40": 40, "flex-60": 60, "flex-100": 100, "flex-monthly": 8 * 9}
+FLEX_DAYS = {"flex-20": 30, "flex-40": 60, "flex-60": 90, "flex-100": 120, "flex-monthly": 30}
 TOP_UP_PLANS = {
     "top-up-silver": (15000, 750, 3), "top-up-platinum": (28000, 2800, 6),
     "top-up-gold": (50000, 7500, 18), "top-up-black": (160000, 40000, 18),
@@ -33,7 +33,7 @@ PRICES = {
     "private-cong": 30000, "private-zhen": 26000, "pair-cong": 36000, "pair-zhen": 32000,
     "private-lenna": 20000, "pair-lenna": 24000,
     "adult-group": 10000, "flex-20": 3000, "flex-40": 5000, "flex-60": 7200,
-    "flex-100": 11500, "monthly-6": 4280, "quarterly-8": 12000, "monthly-10": 45600,
+    "flex-100": 11500, "flex-monthly": 6000, "monthly-6": 4280, "quarterly-8": 12000, "monthly-10": 45600,
     **{key: points for key, (points, _, _) in TOP_UP_PLANS.items()},
     **{key: price for key, (_, price) in RENTAL_PACKS.items()},
 }
@@ -176,15 +176,25 @@ def flex_action(state, path, body):
                     lots.append((expiry, key, COURSE_POINTS[product] - spent.get(key, 0)))
     needed = 9
     allocations = []
+    monthly_fallback = None
     for _, (order_id, product), available in sorted(lots):
+        if product == "flex-monthly":
+            if available < 9:
+                continue
+            if needed < 9:
+                monthly_fallback = monthly_fallback or [order_id, product, 9]
+                continue
         use = min(needed, max(available, 0))
         if use:
             allocations.append([order_id, product, use])
             needed -= use
         if not needed:
             break
+    if needed and monthly_fallback:
+        allocations = [monthly_fallback]
+        needed = 0
     if needed or balance[member] < 9:
-        return 409, "上課當日有效的彈性團班點數不足 9 點。"
+        return 409, "上課當日須有有效的 1 堂月費方案課程或 9 點彈性團班點數。"
     roster.append(member)
     balance[member] -= 9
     enrollments.append({"member": member, "allocations": allocations,

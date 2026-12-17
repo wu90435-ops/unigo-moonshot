@@ -120,7 +120,7 @@ const courseTypes=[
   {id:'private',name:'一對一票卡',rule:'教練一對一指導，依你的程度和目標安排練習，從基本動作到揮桿調整，給你個別回饋。下單前，請先透過官方 LINE 詢問課程安排。'},
   {id:'pair',name:'一對二票卡',rule:'兩位學員由同一位教練指導，可和朋友一起練習。教練會依兩人的程度安排練習，並分別給予動作與揮桿回饋。下單前，請先透過官方 LINE 詢問課程安排。'},
   {id:'group',name:'成人團班',rule:'跟著固定班級定期上課，由教練依學員進度安排練習，逐步打好基本動作和揮桿基礎。報名前，請先透過官方 LINE 詢問開班時段。'},
-  {id:'flexible',name:'彈性團班',rule:'想依自己的行程安排練習，可以到「預約 → 每日課程」選擇有空位的時段。教練由 UNIGO 統一安排，每次預約扣 9 點。'}
+  {id:'flexible',name:'彈性團班',rule:'想依自己的行程安排練習，可以到「預約 → 每日課程」選擇有空位的時段。教練由 UNIGO 統一安排，每次預約使用月費方案 1 堂或扣 9 點。'}
 ];
 const ticketGroups=[
   ['教練課', '', [
@@ -138,7 +138,8 @@ const ticketGroups=[
     ['flex-20','彈性團班','20 點','9 點','30 天',3000],
     ['flex-40','彈性團班','40 點','9 點','60 天',5000],
     ['flex-60','彈性團班','60 點','9 點','90 天',7200],
-    ['flex-100','彈性團班','100 點','9 點','120 天',11500]
+    ['flex-100','彈性團班','100 點','9 點','120 天',11500],
+    ['flex-monthly','彈性團班月費方案','8 堂','1 堂','30 天',6000]
   ]],
   ['計次卷', '1F-1、1F-2每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
     ['rental-20','計次卷','20 小時','1 小時','1 年',16000],
@@ -316,7 +317,10 @@ function orderStatus(order) {
   const points=order.issuedPoints?' · 已發放 '+order.issuedPoints+' 點':'';
   const pending=order.pendingItems?.length?' · '+order.pendingItems.map(ticketName).join('、')+'待人工開通':'';
   const lessons=order.issuedLessons?' · 已發放 '+order.issuedLessons+' 堂':'';
-  const flexible=order.issuedFlexPoints?' · 已發放彈性團班 '+order.issuedFlexPoints+' 點':'';
+  const monthly=order.issuedFlexPoints&&order.ids.includes('flex-monthly');
+  const issuedFlexPoints=(order.issuedFlexPoints??0)-(monthly?72:0);
+  const flexible=(monthly?' · 已發放彈性團班月費方案 8 堂':'')+
+    (issuedFlexPoints?' · 已發放彈性團班 '+issuedFlexPoints+' 點':'');
   const topUp=order.topUpCredits?.length?' · 儲值已開通':'';
   return '已收款'+points+lessons+flexible+topUp+pending;
 }
@@ -489,6 +493,14 @@ function memberBookingHistory(rental, member=demoMember) {
         (item.kind==='場租'?'<p>原扣 '+originalCost(item)+' 點</p>':'')+cancellation+'</div>';
     }).join('') :'<p>目前沒有預約紀錄。</p>')+memberBookingChanges(rental,member)+'</section>';
 }
+function flexiblePointBalance(member) {
+  const monthlyOrders=state.checkoutOrders.filter(order=>order.member===member&&order.courseIssuedAt&&order.ids.includes('flex-monthly'));
+  const usedMonthly=state.items.flatMap(item=>item.flexEnrollments??[])
+    .filter(entry=>entry.member===member&&!entry.returnedPoints)
+    .flatMap(entry=>entry.allocations)
+    .filter(([,product])=>product==='flex-monthly').length;
+  return (state.flexPoints?.[member]??0)-9*(monthlyOrders.length*8-usedMonthly);
+}
 function courseExpiryContent(member=demoMember) {
   const today=taipei(new Date());
   const cards=state.checkoutOrders.filter(order=>order.courseIssuedAt&&(order.member===member||order.pairRecipient===member))
@@ -500,7 +512,12 @@ function courseExpiryContent(member=demoMember) {
         const remaining=(at(expiry,0)-at(today,0))/86400000;
         label=(id==='adult-group'&&order.adultFirstClass>today?'預計可使用至 ':'可使用至 ')+expiry+' · '+(remaining<0?'已到期':remaining===0?'今日到期':'距到期還有 '+remaining+' 天');
       }
-      return '<div class="row"><strong>'+ticketName(id)+'</strong><p>'+label+'</p></div>';
+      const monthly = id==='flex-monthly'
+        ? '<p>剩餘 '+(8-state.items.flatMap(item=>item.flexEnrollments??[])
+          .filter(entry=>entry.member===member&&!entry.returnedPoints)
+          .flatMap(entry=>entry.allocations)
+          .filter(([orderId,product])=>orderId===order.id&&product===id).length)+' 堂</p>' : '';
+      return '<div class="row"><strong>'+ticketName(id)+'</strong><p>'+label+'</p>'+monthly+'</div>';
     }));
   return '<section class="panel"><h2>'+(role()==='member'?'我的課卡效期':'課卡效期')+'</h2>'+(cards.join('')||'<p>目前沒有已發放的課卡。</p>')+'</section>';
 }
@@ -513,7 +530,7 @@ function publicClassCard(item) {
     controls='<p>剩餘 '+remaining+' / '+Math.min(item.capacity,4)+' 位 · 每次扣 9 點</p>';
     if(future&&memberSignedIn&&enrolled) {
       const refund=at(item.date,item.start)-Date.now()>=86400000;
-      controls+='<button type="button" data-flex-cancel="'+item.id+'">'+(refund?'取消並退 9 點':'取消預約（不退點）')+'</button>';
+      controls+='<button type="button" data-flex-cancel="'+item.id+'">'+(refund?'取消並退回額度':'取消預約（不退回額度）')+'</button>';
     } else if(future&&remaining>0) {
       controls+=memberSignedIn?'<button class="primary" type="button" data-flex-book="'+item.id+'">預約彈性團班</button>':
         memberAction('登入後預約','account');
@@ -552,7 +569,7 @@ function accountDashboard() {
   const sections={
     classes:()=>upcomingCoursesContent()+memberBookingHistory(false),
     cards:()=>'<section class="panel"><h2>課卡餘額</h2><p>課程剩餘 '+state.lessons[demoMember]+
-      ' 堂</p><p>彈性團班剩餘 '+(state.flexPoints?.[demoMember]??0)+' 點</p></section>'+courseExpiryContent(),
+      ' 堂</p><p>彈性團班剩餘 '+flexiblePointBalance(demoMember)+' 點</p></section>'+courseExpiryContent(),
     bookings:()=>memberBookingHistory(true),
     rental:()=>'<section class="panel"><h2>球位方案與點數</h2><p>計次券餘額 '+state.points[demoMember]+
       ' 點</p><p>'+membershipLabel(demoMember)+'</p></section>'+rentalCreditsContent()+topUpAccountContent(demoMember)
@@ -634,7 +651,7 @@ function renderMember() {
       const sessions=state.items.filter(item=>!item.cancelledAt&&isGroup(item.kind)&&item.date===classDate).sort((a,b)=>a.start-b.start);
       content+='<section class="panel"><div class="class-header"><h2>每日開課</h2><label>課程日期 <input type="date" id="class-date" value="'+classDate+'"></label></div>'+
         (sessions.length?sessions.map(publicClassCard).join(''):'<p>這一天沒有公開課程。</p>')+
-        '<p class="hint">彈性團班可直接預約，每次 9 點。固定團班與個人課請透過官方 LINE 詢問。</p></section>';
+        '<p class="hint">彈性團班可直接預約，每次使用月費方案 1 堂或扣 9 點。固定團班與個人課請透過官方 LINE 詢問。</p></section>';
     }
   } else if(memberPage==='cart') {
     content=cartContent();
@@ -933,7 +950,7 @@ document.body.append(calendarBookingDialog);
 function coachStudentDetails(member) {
   return '<details class="ticket-rule"><summary>'+members[member]+'</summary>'+
     '<p>剩餘課程堂數 '+state.lessons[member]+' 堂</p>'+
-    '<p>彈性團班餘額 '+(state.flexPoints?.[member]??0)+' 點</p>'+
+    '<p>彈性團班餘額 '+flexiblePointBalance(member)+' 點</p>'+
     courseExpiryContent(member)+'</details>';
 }
 function showCalendarBooking(item,mode) {
@@ -1216,7 +1233,7 @@ function deskFlexBookingForm(item) {
   if(!available.length) return '';
   return '<form class="desk-flex-booking" data-class-id="'+item.id+'">'+
     select('代訂會員','member',[['','請選擇會員',true],...available],'')+
-    '<button type="submit">代訂彈性團班 · 扣 9 點</button></form>';
+    '<button type="submit">代訂彈性團班</button></form>';
 }
 function groupCancellationControls(item) {
   const leave=item.students?.length?'<form class="group-leave" data-class-id="'+item.id+'">'+
@@ -1249,7 +1266,7 @@ get('schedule').addEventListener('submit',async event=>{
 get('schedule').addEventListener('click',async event=>{
   const button=event.target.closest('[data-cancel-group]');
   if(!button||pending||revision<0||!['desk','coach'].includes(role())) return;
-  if(!window.confirm('確認取消整堂彈性團班？場地將釋出，已報名學員的 9 點會全數退回。')) return;
+  if(!window.confirm('確認取消整堂彈性團班？場地將釋出，已報名學員的預約額度會全數退回。')) return;
   if(await sharedAction('/api/classes/cancel',{id:button.dataset.cancelGroup})) {
     announce('已取消未成班課程、退回已報名學員的點數，並釋出場地。');
   }
@@ -1408,7 +1425,7 @@ function renderMemberLookup() {
   detail.innerHTML='<section class="panel"><h2>'+members[member]+'</h2>'+
     '<dl class="ticket-facts"><div><dt>計次券餘額</dt><dd>'+state.points[member]+' 點</dd></div>'+
     '<div><dt>剩餘課程堂數</dt><dd>'+state.lessons[member]+' 堂</dd></div>'+
-    '<div><dt>彈性團班餘額</dt><dd>'+(state.flexPoints?.[member]??0)+' 點</dd></div>'+
+    '<div><dt>彈性團班餘額</dt><dd>'+flexiblePointBalance(member)+' 點</dd></div>'+
     '<div><dt>球位會員方案</dt><dd>'+membershipLabel(member)+'</dd></div>'+
     (plan?'<div><dt>購買日期</dt><dd>'+(plan.purchasedOn||'未記錄')+'</dd></div>'+
       '<div><dt>方案生效日</dt><dd>'+plan.from+'</dd></div>':'')+'</dl></section>'+
