@@ -83,7 +83,7 @@ async function sharedAction(path,body) {
     succeeded=true;
   } catch(error) {
     await syncState(true);
-    announce(error.message==='Failed to fetch'?'連線中斷，請重新確認後再試。':error.message);
+    warn(error.message==='Failed to fetch'?'連線中斷，請重新確認後再試。':error.message);
   } finally {
     pending=false;
   }
@@ -102,7 +102,7 @@ async function syncState(force=false) {
     const payload=await response.json();
     if((!pending||force)&&(receive(payload)||renderedDay!==taipei(new Date()))) refresh();
   } catch {
-    if(revision<0) announce('共用試用資料目前無法連線。');
+    if(revision<0) warn('共用試用資料目前無法連線。');
   }
 }
 let view = {date:firstDate,court:0,start:opening,duration:1,kind:'場租',member:0,coach:0,students:[]};
@@ -116,6 +116,7 @@ let memberPage='home';
 let memberBooking='classes';
 let classDate=firstDate;
 let memberMessage='';
+let memberMessageIsError=false;
 const courseTypes=[
   {id:'private',name:'一對一票卡',rule:'教練一對一指導，依你的程度和目標安排練習，從基本動作到揮桿調整，給你個別回饋。下單前，請先透過官方 LINE 詢問課程安排。'},
   {id:'pair',name:'一對二票卡',rule:'兩位學員由同一位教練指導，可和朋友一起練習。教練會依兩人的程度安排練習，並分別給予動作與揮桿回饋。下單前，請先透過官方 LINE 詢問課程安排。'},
@@ -662,7 +663,7 @@ function renderMember() {
     if(memberSignedIn) content+=accountDashboard();
   }
   const reminder=memberSignedIn&&(memberPage==='home'||memberPage==='account')?memberReminderContent():'';
-  front.innerHTML='<p class="member-feedback" role="status">'+memberMessage+'</p>'+reminder+content;
+  front.innerHTML='<p class="member-feedback'+(memberMessageIsError?' is-error':'')+'" role="'+(memberMessageIsError?'alert':'status')+'">'+escapeHtml(memberMessage)+'</p>'+reminder+content;
 }
 document.addEventListener('click',async event=>{
   if(role()!=='member') return;
@@ -672,18 +673,22 @@ document.addEventListener('click',async event=>{
   if(flexBook||flexCancel||checkout!==undefined) {
     if(pending) return;
     if(revision<0) {
+      memberMessageIsError=true;
       memberMessage='目前無法連線到預約資料庫，請稍後再試。';
       renderMember();
       return;
     }
   }
   memberMessage='';
+  memberMessageIsError=false;
   if(flexBook||flexCancel) {
     if(!memberSignedIn) return;
     const ok=await sharedAction(flexBook?'/api/flex/book':'/api/flex/cancel',{id:flexBook||flexCancel,member:demoMember});
+    memberMessageIsError=!ok;
     memberMessage=ok?(flexBook?'彈性團班預約成功。':'已取消彈性團班預約。'):get('status').textContent;
     announce('');
     renderMember();
+    if(!ok) get('member-front').querySelector('.member-feedback').scrollIntoView({block:'nearest'});
     return;
   }
   if(nextSection&&memberSignedIn) {
@@ -1136,7 +1141,7 @@ get('calendar').addEventListener('click',event=>{
     staffPage='booking';
     refresh();
     get('form-title').scrollIntoView({block:'start'});
-    if(view.start!==Number(calendarHour)) announce('所選時間沒有連續 1 小時可用，請查看其他時段。');
+    if(view.start!==Number(calendarHour)) warn('所選時間沒有連續 1 小時可用，請查看其他時段。');
     else announce('');
   }
 });
@@ -1252,9 +1257,9 @@ get('schedule').addEventListener('submit',async event=>{
   const mode=role();
   if(pending||revision<0||(mode!=='desk'&&!(leave&&mode==='coach'))) return;
   const member=form.elements.member.value;
-  if(!member) return announce('請先選擇學員。');
+  if(!member) return warn('請先選擇學員。');
   const decision=form.elements.chargeLesson?.value;
-  if(decision==='') return announce('請選擇是否扣 1 堂。');
+  if(decision==='') return warn('請選擇是否扣 1 堂。');
   const chargeLesson=decision===undefined?undefined:decision==='yes';
   const details=decision===undefined?'彈性團班將依 24 小時規則處理點數。':chargeLesson?'會扣 1 堂。':'本次不扣堂。';
   if(leave&&!window.confirm('確認為 '+members[member]+' 登記當天請假？'+details)) return;
@@ -1342,7 +1347,13 @@ function renderSchedule(mode) {
     (cancelled.length?'<details class="schedule-cancelled"'+(cancelledOpen?' open':'')+'><summary>已取消（'+cancelled.length+' 筆）</summary>'+
       cancelled.map(renderRow).join('')+'</details>':'');
 }
-function announce(message) { get('status').textContent=message; }
+function announce(message, isError=false) {
+  const status=get('status');
+  status.classList.toggle('is-error',isError);
+  status.setAttribute('role',isError?'alert':'status');
+  status.textContent=message;
+}
+function warn(message) { announce(message,true); }
 function changed(event) {
   const field=event.target;
   if (!field.name||field.name==='capacity') return;
@@ -1794,7 +1805,7 @@ get('staff-orders').addEventListener('click',async event=>{
   if(!button||pending||role()!=='desk') return;
   const picker=button.closest('[data-course-issuance]').querySelector('[name=pairRecipient]');
   if(picker&&!picker.value) {
-    announce('請先選擇代表持券或第二位學員。');
+    warn('請先選擇代表持券或第二位學員。');
     picker.focus();
     return;
   }
@@ -1845,20 +1856,20 @@ get('form').onsubmit=async event=>{
   const lesson=isClass(kind);
   const member=role()==='member'?demoMember:view.member;
   const existing=state.items.find(item=>item.id===editId);
-  if(editId&&(!existing||!canEditBooking(existing,role()))) return announce('這筆預約已開始或已取消，無法改期。');
+  if(editId&&(!existing||!canEditBooking(existing,role()))) return warn('這筆預約已開始或已取消，無法改期。');
   if(existing&&role()==='coach'&&(coach!==existing.coach||kind!==existing.kind)) {
-    return announce('改期時請保留原教練和課程類型。');
+    return warn('改期時請保留原教練和課程類型。');
   }
   const [open,close]=role()==='member'?publicRentalHours(date):staffHours;
   if(role()==='desk'&&isBlock(kind)&&!editId) {
     const wholeDay=blockMode==='day';
     const dayStart=wholeDay?dayBlockStart(date):undefined;
-    if(wholeDay&&dayStart===undefined) return announce('當天沒有尚未開始的時段。');
+    if(wholeDay&&dayStart===undefined) return warn('當天沒有尚未開始的時段。');
     const intervals=wholeDay?[[dayStart,close]]:[...blockHours].map(hour=>[hour,hour+1]);
-    if(!intervals.length) return announce('請選擇至少一個封鎖時段。');
+    if(!intervals.length) return warn('請選擇至少一個封鎖時段。');
     if(intervals.some(([from,to])=>at(date,from)<=Date.now()||collision(date,court,from,to))) {
       refresh();
-      return announce('已有預約或封鎖，請重新選擇時段。');
+      return warn('已有預約或封鎖，請重新選擇時段。');
     }
     state.items.push(...intervals.map(([from,to])=>({
       id:crypto.randomUUID(),kind,date,court,start:from,end:to
@@ -1873,28 +1884,28 @@ get('form').onsubmit=async event=>{
   }
   const keepsOriginalTime=existing?.date===date&&existing.start===start&&existing.end===end;
   if (open===undefined||(!Number.isInteger(start)&&!keepsOriginalTime)||!Number.isFinite(start)||start<open||end>close||at(date,start)<=Date.now()||
-      collision(date,court,start,end,lesson?coach:undefined)) return announce('這個時段已無法使用，請重新選擇。');
+      collision(date,court,start,end,lesson?coach:undefined)) return warn('這個時段已無法使用，請重新選擇。');
   if(role()==='member'&&state.items.filter(item=>!item.cancelledAt&&item.kind==='場租'&&item.member===member&&at(item.date,item.start)>Date.now()).length>=5) {
-    return announce('每位會員最多可保留 5 筆未開始的預約。');
+    return warn('每位會員最多可保留 5 筆未開始的預約。');
   }
   if (lesson) {
     if(![1,2].includes(duration)&&!(existing?.kind===kind&&existing.end-existing.start===duration)) {
-      return announce('每堂課可安排 1 或 2 小時。');
+      return warn('每堂課可安排 1 或 2 小時。');
     }
     if(kind!=='彈性團班') {
       const count={'一對一':1,'一對二':view.pairMode==='representative'?1:2,'團體課':view.students.length}[kind];
-      if(count===0||view.students.length!==count) return announce(kind+'須選擇'+(count||'至少一')+'位學員。');
+      if(count===0||view.students.length!==count) return warn(kind+'須選擇'+(count||'至少一')+'位學員。');
     }
     const window=state.availability[coach+'/'+date];
-    if(window&&(clock(start)<window[0]||clock(end)>window[1])) return announce('所選時段超出教練設定的可上課時間。');
+    if(window&&(clock(start)<window[0]||clock(end)>window[1])) return warn('所選時段超出教練設定的可上課時間。');
   }
   const payment=kind==='場租'?get('form').elements.payment.value:'ticket';
   const topUp=isTopUpPayment(payment)?topUpBalances(member,editId).find(credit=>credit.payment===payment):null;
   if(isTopUpPayment(payment)&&(!topUp||court>=2||date<topUp.from||date>topUp.until||taipei(new Date())>topUp.until)) {
-    return announce('這個球位或日期無法使用所選儲值專案。');
+    return warn('這個球位或日期無法使用所選儲值專案。');
   }
   const samePlanBooking=existing?.kind==='場租'&&existing.payment==='plan'&&existing.member===member&&existing.date===date;
-  if(kind==='場租'&&payment==='plan'&&!covered(member,date)&&!samePlanBooking) return announce('此日期沒有有效的會員方案。');
+  if(kind==='場租'&&payment==='plan'&&!covered(member,date)&&!samePlanBooking) return warn('此日期沒有有效的會員方案。');
   const planId=kind==='場租'&&payment==='plan'?state.memberships[member]?.id:undefined;
   const previous=existing?.kind==='場租'?existing:null;
   const sameBalance=previous&&previous.member===member&&(previous.payment||'ticket')===payment&&previous.planId===planId;
@@ -1903,7 +1914,7 @@ get('form').onsubmit=async event=>{
   if(kind==='場租') {
     const remaining=topUp?topUp.balance:payment==='plan'?state.planPoints[planId]:state.points[member];
     const credit=sameBalance&&!topUp?originalCost(previous):0;
-    if(!Number.isFinite(remaining)||remaining+credit<cost) return announce('所選預約球位方式的剩餘點數不足。');
+    if(!Number.isFinite(remaining)||remaining+credit<cost) return warn('所選預約球位方式的剩餘點數不足。');
   }
   const item={id:editId||crypto.randomUUID(),kind,date,court,start,end};
   if(previous) adjustRentalBalance(previous,originalCost(previous));
@@ -1916,12 +1927,12 @@ get('form').onsubmit=async event=>{
     const previousClass=existing?.kind===kind?existing:null;
     const students=previousClass?.students||[];
     if(!Number.isInteger(capacity)||capacity<1||capacity>4||capacity<students.length) {
-      return announce('請填寫 1 至 4 人，且不能少於已預約人數。');
+      return warn('請填寫 1 至 4 人，且不能少於已預約人數。');
     }
     Object.assign(item,{coach,capacity,students,flexEnrollments:previousClass?.flexEnrollments||[]});
   } else if(lesson) {
     if(existing?.groupAbsences?.some(entry=>view.students.includes(entry.member))) {
-      return announce('已請假的學員不能重新加到當天這堂課。');
+      return warn('已請假的學員不能重新加到當天這堂課。');
     }
     Object.assign(item,{coach,students:[...view.students],groupAbsences:existing?.groupAbsences});
     if(kind==='一對二'&&view.pairMode==='representative') item.pairRepresentative=true;
@@ -1974,8 +1985,8 @@ document.addEventListener('click',async event=>{
       announce(item.kind===publicPauseKind?'已恢復會員自助預約。':'已解除封鎖。');
     } else if(charge&&role()==='coach'&&item.coach===view.coach&&!item.charged&&at(item.date,item.end)<=Date.now()) {
       const attended=Array.from(document.querySelectorAll('[data-attendance="'+item.id+'"]:checked'),input=>Number(input.value));
-      if(!attended.length) return announce('請勾選出席學員。');
-      if(attended.some(id=>state.lessons[id]<1)) return announce('有學員的堂數不足。');
+      if(!attended.length) return warn('請勾選出席學員。');
+      if(attended.some(id=>state.lessons[id]<1)) return warn('有學員的堂數不足。');
       attended.forEach(id=>state.lessons[id]--);
       item.charged=attended;
       announce('扣堂完成。');
@@ -2023,7 +2034,7 @@ document.addEventListener('submit',async event=>{
   event.preventDefault();
   if(pending||revision<0) return;
   const {date,from,to}=Object.fromEntries(new FormData(event.target));
-  if(from>=to) return announce('結束時間須晚於開始時間。');
+  if(from>=to) return warn('結束時間須晚於開始時間。');
   state.availability[view.coach+'/'+date]=[from,to];
   if(await save()) announce('已儲存可上課時間。');
 });
