@@ -141,11 +141,11 @@ const ticketGroups=[
     ['flex-100','彈性團班','100 點','9 點','120 天',11500],
     ['flex-monthly','彈性團班月費方案','8 堂','1 堂','30 天',6000]
   ]],
-  ['計次卷', '1F-1、1F-2每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
-    ['rental-20','計次卷','20 小時','1 小時','1 年',16000],
-    ['rental-40','計次卷','40 小時','1 小時','1 年',30000],
-    ['rental-60','計次卷','60 小時','1 小時','1 年',42000],
-    ['rental-100','計次卷','100 小時','1 小時','1 年',60000]
+  ['計次券', '1F-1、1F-2每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
+    ['rental-20','計次券','20 小時','1 小時','1 年',16000],
+    ['rental-40','計次券','40 小時','1 小時','1 年',30000],
+    ['rental-60','計次券','60 小時','1 小時','1 年',42000],
+    ['rental-100','計次券','100 小時','1 小時','1 年',60000]
   ]],
   ['會員方案', '', [
     ['monthly-6','月繳','6 小時','1 小時','30 天',4280],
@@ -872,7 +872,7 @@ function refresh() {
   const rentalMember=mode==='member'?demoMember:view.member;
   const rentalPlan=state.memberships[rentalMember];
   const canUsePlan=covered(rentalMember,view.date);
-  const rentalMethods=[['ticket','計次卷 · 剩餘 '+state.points[rentalMember]+' 點'],...plans.filter(([type])=>rentalPlan?.type===type).map(([type])=>{
+  const rentalMethods=[['ticket','計次券 · 剩餘 '+state.points[rentalMember]+' 點'],...plans.filter(([type])=>rentalPlan?.type===type).map(([type])=>{
     const label={month:'月繳',quarter:'季繳',year:'年繳'}[type];
     const status=canUsePlan?'剩餘 '+state.planPoints[rentalPlan.id]+' 點':'所選日期不在有效期內';
     return [canUsePlan?'plan':type,label+'會員 · '+status,!canUsePlan];
