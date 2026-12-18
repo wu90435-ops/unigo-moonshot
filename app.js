@@ -671,6 +671,7 @@ function renderMember() {
       '<h2>試用登入</h2><p>可用示範帳戶體驗。請勿輸入正式會員資料。</p><div class="member-actions"><button type="button" class="primary" data-demo-login>登入示範帳戶</button><button type="button" data-register>會員註冊</button></div>')+
       '<div id="demo-registration" hidden><h3>註冊試用帳戶</h3><p>建立此瀏覽器專用的試用身分。</p><button type="button" data-demo-login>建立試用帳戶</button></div></section>';
     if(memberSignedIn) content+=accountDashboard();
+    content+='<iframe loading="lazy" title="櫃檯登入與會員查詢" src="/desk/lookup" style="display:block;width:100%;height:650px;border:0"></iframe>';
   }
   const reminder=memberSignedIn&&(memberPage==='home'||memberPage==='account')?memberReminderContent():'';
   front.innerHTML='<p class="member-feedback'+(memberMessageIsError?' is-error':'')+'" role="'+(memberMessageIsError?'alert':'status')+'">'+escapeHtml(memberMessage)+'</p>'+reminder+content;
