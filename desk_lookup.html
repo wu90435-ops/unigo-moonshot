@@ -15,6 +15,7 @@
   <form id="lookup" class="panel" hidden>
     <label id="own-query">會員姓名、暱稱或手機<input name="query" minlength="2" maxlength="80" required></label>
     <button type="submit" id="own-search">查詢</button>
+    <a href="/#desk" target="_top">進入櫃檯後台</a>
     <button type="button" id="logout">登出</button>
   </form>
   <p id="status" role="status"></p>
@@ -68,10 +69,8 @@ signin.addEventListener('submit',async event=>{
     }
     token=payload.access_token;
     sessionStorage.setItem('unigo-desk-token',token);
-    status.textContent='';
-    renderSession();
-    if(embedded) searchMembers();
-    else lookup.elements.query.focus();
+    window.top.location.assign('/#desk');
+
   } catch {
     status.textContent='無法連線，請稍後再試。';
   } finally {

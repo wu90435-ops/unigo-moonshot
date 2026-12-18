@@ -2145,6 +2145,29 @@ document.addEventListener('submit',async event=>{
   state.availability[view.coach+'/'+date]=[from,to];
   if(await save()) announce('已儲存可上課時間。');
 });
+function openSignedInDesk() {
+  const {project,key}=get('staff-member-lookup').dataset;
+  const token=sessionStorage.getItem('unigo-desk-token');
+  if(!project||!key||!token) return;
+  const picker=get('role');
+  picker.value='desk';
+  picker.closest('label').hidden=true;
+  view.kind='場租';
+  view.date=taipei(new Date());
+  staffPage=location.hash==='#desk-member-lookup'?'member-lookup':'calendar';
+  const logout=document.createElement('button');
+  logout.type='button';
+  logout.textContent='櫃檯登出';
+  logout.addEventListener('click',()=>{
+    sessionStorage.removeItem('unigo-desk-token');
+    fetch(project+'/auth/v1/logout?scope=local',{
+      method:'POST',headers:{apikey:key,Authorization:'Bearer '+token},keepalive:true
+    }).catch(()=>{});
+    location.replace('/');
+  });
+  document.querySelector('header').append(logout);
+}
+openSignedInDesk();
 refresh();
 syncState();
 setInterval(()=>{
