@@ -51,7 +51,7 @@ def apply_member_booking(state, member, source_id, body, now):
         court, start, hours, index = (body[key] for key in ("court", "start", "hours", "ticket"))
         if any(type(value) is not int for value in (court, start, hours, index)):
             raise ValueError
-        if court not in (0, 1) or not 1 <= hours <= 8 or not 0 <= index < len(member["tickets"]):
+        if court not in (0, 1, 3, 4) or not 1 <= hours <= 8 or not 0 <= index < len(member["tickets"]):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return 400, "請確認球道、日期、時段和票券。"

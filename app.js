@@ -867,7 +867,7 @@ function refresh() {
     staffPage==='calendar'?'場地行事曆':staffPage==='booking'?get('booking-link').textContent:staffPage==='orders'?'訂單管理':staffPage==='reports'?'報表':staffPage==='reminders'?'明日預約提醒':staffPage==='member-lookup'?'會員查詢':get('wallet-link').textContent;
   get('subtitle').textContent=memberMode?'選擇場地與時段，可用計次券或有效的會員方案預約。':'';
   get('form-title').textContent=editId?'修改時段':mode==='coach'?'安排課程':'選擇時段';
-  const availableCourts = lesson ? indexed(courts).filter(([id])=>isGroup(kind)||id<3) : indexed(courts).filter(([id])=>isBlock(kind)||id<3);
+  const availableCourts = indexed(courts).filter(([id])=>mode!=='member'||id<3);
   if (!availableCourts.some(([id])=>id===view.court)) view.court=availableCourts[0][0];
   const [open, close]=mode==='member'?publicRentalHours(view.date):staffHours;
   const original=state.items.find(item=>item.id===editId);
@@ -1155,9 +1155,6 @@ get('calendar').addEventListener('click',event=>{
     view.court=Number(calendarCourt);
     view.start=Number(calendarHour);
     view.duration=1;
-    if(view.court>=3&&!isGroup(view.kind)&&!isBlock(view.kind)) {
-      view.kind=role()==='coach'?'團體課':'封鎖';
-    }
     staffPage='booking';
     refresh();
     get('form-title').scrollIntoView({block:'start'});
@@ -1512,7 +1509,7 @@ function renderRegistryMatches(query,list,detail) {
     form.dataset.registryBooking=selected.phone;
     form.innerHTML=
       select('計次券','ticket',eligible.map(([index,ticket])=>[index,escapeHtml(ticket.ticket)+' · 剩 '+Number(ticket.remaining)]))+
-      select('球道','court',[[0,'1F-1'],[1,'1F-2']])+
+      select('球道','court',indexed(courts).filter(([id])=>id!==2))+
       '<label>日期<input type="date" name="date" min="'+taipei(new Date())+'" required></label>'+
       select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),13)+
       '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="1" required></label>'+
