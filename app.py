@@ -1,6 +1,7 @@
 import json
 import os
 from email.message import Message
+from html import escape
 from types import SimpleNamespace
 
 from flask import Flask, Response, request
@@ -32,8 +33,20 @@ class VercelBookingHandler(Handler):
 @app.get("/")
 def home():
     html = (ROOT / "index.html").read_text(encoding="utf-8")
-    notice = '<p style="margin:0;padding:8px;text-align:center;background:#f4f4f4">公開試用版 · 請使用示範身分，勿輸入正式會員資料或付款。</p>'
+    notice = '<p style="margin:0;padding:8px;text-align:center;background:#f4f4f4">公開試用版 · 請使用示範身分，勿輸入正式會員資料或付款。 · <a href="/desk/lookup">櫃檯會員查詢</a></p>'
     return html.replace("</header>", "</header>" + notice, 1)
+
+
+@app.get("/desk/lookup")
+def desk_lookup():
+    project = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
+    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
+    if not project.startswith("https://") or not key.startswith("sb_publishable_"):
+        return Response("櫃檯登入尚未完成設定。", 503, headers=headers, mimetype="text/plain")
+    page = (ROOT / "desk_lookup.html").read_text(encoding="utf-8")
+    return Response(page.replace("__PROJECT__", escape(project)).replace("__KEY__", escape(key)),
+                    headers=headers, mimetype="text/html")
 
 
 @app.get("/app.js")

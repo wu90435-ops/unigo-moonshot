@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UNIGO 櫃檯會員查詢</title>
+<link rel="stylesheet" href="/style.css">
+<style>[hidden]{display:none!important}</style>
+<main data-project="__PROJECT__" data-key="__KEY__">
+  <h1>櫃檯會員查詢</h1>
+  <form id="signin" class="panel" hidden>
+    <label>櫃檯 Email<input name="email" type="email" autocomplete="email" required></label>
+    <button type="submit">寄出登入連結</button>
+  </form>
+  <form id="lookup" class="panel" hidden>
+    <label>會員姓名、暱稱或手機<input name="query" minlength="2" maxlength="80" required></label>
+    <button type="submit">查詢</button>
+    <button type="button" id="logout">登出</button>
+  </form>
+  <p id="status" role="status"></p>
+  <section id="results"></section>
+</main>
+<script>
+const {project,key}=document.querySelector('main').dataset;
+const signin=document.querySelector('#signin');
+const lookup=document.querySelector('#lookup');
+const status=document.querySelector('#status');
+const results=document.querySelector('#results');
+const params=new URLSearchParams(location.hash.slice(1));
+let token=params.get('access_token')||sessionStorage.getItem('unigo-desk-token');
+if(location.hash) history.replaceState(null,'',location.pathname);
+if(token) sessionStorage.setItem('unigo-desk-token',token);
+signin.hidden=Boolean(token);
+lookup.hidden=!token;
+const headers={'Content-Type':'application/json',apikey:key};
+signin.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const button=event.submitter;
+  button.disabled=true;
+  status.textContent='正在寄出登入連結…';
+  try {
+    const redirect=location.origin+location.pathname;
+    const response=await fetch(project+'/auth/v1/otp?redirect_to='+encodeURIComponent(redirect),{
+      method:'POST',headers,body:JSON.stringify({email:signin.elements.email.value.trim(),create_user:false})
+    });
+    status.textContent=response.ok?'請到信箱開啟登入連結。':'無法寄出連結，請確認櫃檯帳號已開通，或稍後再試。';
+  } catch {
+    status.textContent='無法連線，請稍後再試。';
+  } finally {
+    button.disabled=false;
+  }
+});
+async function signOut() {
+  const oldToken=token;
+  token=null;
+  sessionStorage.removeItem('unigo-desk-token');
+  results.replaceChildren();
+  signin.hidden=false;
+  lookup.hidden=true;
+  if(oldToken) await fetch(project+'/auth/v1/logout?scope=local',{
+    method:'POST',headers:{...headers,Authorization:'Bearer '+oldToken}
+  }).catch(()=>{});
+}
+document.querySelector('#logout').addEventListener('click',()=>{
+  status.textContent='已登出。';
+  signOut();
+});
+function show(parent,tag,text) {
+  const el=document.createElement(tag);
+  el.textContent=text;
+  parent.append(el);
+  return el;
+}
+lookup.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const button=event.submitter;
+  const activeToken=token;
+  button.disabled=true;
+  results.replaceChildren();
+  status.textContent='查詢中…';
+  try {
+    const response=await fetch(project+'/rest/v1/rpc/unigo_desk_find_members',{
+      method:'POST',headers:{...headers,Authorization:'Bearer '+activeToken},
+      body:JSON.stringify({search_text:lookup.elements.query.value})
+    });
+    if(token!==activeToken) return;
+    if(response.status===401||response.status===403) {
+      signOut();
+      status.textContent='登入已過期，或這個帳號沒有櫃檯權限。';
+      return;
+    }
+    if(!response.ok) throw new Error();
+    const members=await response.json();
+    if(token!==activeToken) return;
+    status.textContent=members.length===25?'顯示前 25 筆，請縮小查詢範圍。':members.length?'找到 '+members.length+' 筆。':'找不到符合的會員。';
+    for(const member of members) {
+      const card=show(results,'details','');
+      card.className='panel';
+      show(card,'summary',[member.name,member.nickname,member.phone].filter(Boolean).join(' · '));
+      if(member.points!=='') show(card,'p','iCHEF 原檔點數 '+member.points+'（效期待確認）');
+      if(member.plan) show(card,'p','原會員方案 '+member.plan);
+      for(const ticket of member.tickets) show(card,'p',ticket.ticket+' · 剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+' · 到期日 '+(ticket.expiry||'未填'));
+    }
+  } catch {
+    if(token===activeToken) status.textContent='查詢暫時無法完成，請稍後再試。';
+  } finally {
+    button.disabled=false;
+  }
+});
+</script>
+</html>
