@@ -1610,20 +1610,21 @@ function renderRegistryMatches(query,list,detail) {
     balances.append(empty);
   }
   const draft=registryRentalDraft?.phone===selected.phone?registryRentalDraft:null;
-  if(!draft) return true;
-  const back=document.createElement('button');
-  back.type='button';
-  back.textContent='返回預約管理';
-  back.addEventListener('click',()=>{
-    registryRentalDraft=undefined;
-    staffPage='booking';
-    refresh();
-  });
-  panel.append(back);
+  if(draft) {
+    const back=document.createElement('button');
+    back.type='button';
+    back.textContent='返回預約管理';
+    back.addEventListener('click',()=>{
+      registryRentalDraft=undefined;
+      staffPage='booking';
+      refresh();
+    });
+    panel.append(back);
+  }
   const owner='legacy:'+selected.phone;
   const eligible=selected.tickets.map((ticket,index)=>[index,ticket]).filter(([,ticket])=>
     /^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())&&Number(ticket.remaining)>0);
-  if(eligible.length) {
+  if(draft&&eligible.length) {
     add('h3','代訂球位');
     const form=document.createElement('form');
     form.dataset.registryBooking=selected.phone;
@@ -1636,15 +1637,19 @@ function renderRegistryMatches(query,list,detail) {
       '<button class="primary" type="submit">代訂並扣次</button>';
     panel.append(form);
   }
-  add('h3','球位預約紀錄');
+  const history=document.createElement('details');
+  const historyLabel=document.createElement('summary');
+  historyLabel.textContent='預約紀錄';
+  history.append(historyLabel);
+  panel.append(history);
   const bookings=state.items.filter(item=>item.registryMember===owner).slice().reverse();
-  if(!bookings.length) add('p','目前沒有球位預約。');
+  if(!bookings.length) history.append(document.createTextNode('目前沒有預約紀錄。'));
   for(const item of bookings) {
     const row=document.createElement('div');
     row.className='row';
     row.textContent=item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+
       (item.cancelledAt?' · 已取消，退回 '+item.refundedPoints+' 次':' · 已扣 '+item.cost+' 次');
-    if(!item.cancelledAt&&at(item.date,item.start)>Date.now()) {
+    if(draft&&!item.cancelledAt&&at(item.date,item.start)>Date.now()) {
       const cancel=document.createElement('button');
       cancel.type='button';
       cancel.dataset.registryCancel=item.id;
@@ -1652,7 +1657,21 @@ function renderRegistryMatches(query,list,detail) {
       cancel.textContent='取消預約';
       row.append(cancel);
     }
-    panel.append(row);
+    history.append(row);
+  }
+  const checkout=document.createElement('details');
+  const checkoutLabel=document.createElement('summary');
+  checkoutLabel.textContent='結帳紀錄';
+  checkout.append(checkoutLabel);
+  panel.append(checkout);
+  const orders=state.checkoutOrders.filter(order=>order.registryMember===owner).slice().reverse();
+  if(!orders.length) checkout.append(document.createTextNode('目前沒有結帳紀錄。'));
+  for(const order of orders) {
+    const row=document.createElement('p');
+    row.className='row';
+    row.textContent=order.createdAt.slice(0,10)+' · '+order.ids.map(ticketName).join('、')+
+      ' · '+money(order.total)+' · '+orderStatus(order);
+    checkout.append(row);
   }
   return true;
 }
@@ -1720,7 +1739,7 @@ function renderMemberLookup() {
         '</strong><p>下單日 '+order.createdAt.slice(0,10)+' · 確認收款日 '+order.confirmedAt.slice(0,10)+'</p></div>').join('')+'</section>':'')+
     deskRentalForm(member)+courseExpiryContent(member)+rentalCreditsContent(member)+topUpAccountContent(member)+
     memberBookingHistory(false,member)+memberBookingHistory(true,member)+
-    '<section class="panel"><h2>訂單紀錄</h2>'+
+    '<section class="panel"><h2>結帳紀錄</h2>'+
     (orders.length?orders.map(order=>'<div class="row"><strong>'+order.ids.map(ticketName).join('、')+
       '</strong><p>'+order.createdAt.slice(0,10)+' · '+money(order.total)+' · '+orderStatus(order)+'</p>'+
       (order.confirmedAt?'<p>'+paymentSummary(order)+'</p>':'')+
