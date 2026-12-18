@@ -78,12 +78,22 @@ async function sharedAction(path,body) {
   try {
     const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const payload=await response.json();
-    if(payload.state) receive(payload);
-    if(!response.ok) throw new Error(payload.error);
-    succeeded=true;
-  } catch(error) {
+    if(payload?.state) receive(payload);
+    if(!response.ok) {
+      await syncState(true);
+      const message=payload?.error;
+      warn(typeof message==='string'&&/\p{Script=Han}/u.test(message)
+        ? message : '系統暫時無法處理，請先確認預約或訂單紀錄，再試一次。');
+    } else if(payload?.state) {
+      succeeded=true;
+    } else {
+      throw new Error('Missing application response');
+    }
+  } catch {
     await syncState(true);
-    warn(error.message==='Failed to fetch'?'連線中斷，請重新確認後再試。':error.message);
+    succeeded=path==='/api/orders'&&state.checkoutOrders.some(order=>order.id===body.id&&order.member===body.member);
+    if(succeeded) announce('');
+    else warn('暫時無法確認操作結果，請先查看預約或訂單紀錄，再試一次。');
   } finally {
     pending=false;
   }
