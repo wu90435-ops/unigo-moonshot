@@ -803,6 +803,75 @@ function collision(date,court,start,end,coach) {
     return item.court===court||(coach!==undefined&&item.coach===coach);
   });
 }
+function rentalMemberPicker() {
+  return '<details class="wide" data-rental-member-picker><summary>會員：'+
+    escapeHtml(members[view.member]||'選擇會員')+'</summary>'+
+    '<label>搜尋會員<input type="search" data-rental-member-search maxlength="80" placeholder="姓名、暱稱或手機"></label>'+
+    '<div class="member-actions" data-rental-member-results></div></details>';
+}
+let rentalMemberSearchTimer;
+let registryRentalDraft;
+function searchRentalMembers(input) {
+  clearTimeout(rentalMemberSearchTimer);
+  const list=input.closest('details').querySelector('[data-rental-member-results]');
+  const query=input.value.trim();
+  list.replaceChildren();
+  function addChoice(label,choose) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.textContent=label;
+    button.addEventListener('click',choose);
+    list.append(button);
+  }
+  members.forEach((name,id)=>{
+    if(!name.includes(query)) return;
+    addChoice(name,()=>{
+      view.member=id;
+      view.payment='ticket';
+      refresh();
+    });
+  });
+  if(get('staff-member-lookup').dataset.deskSession!=='active') return;
+  const status=document.createElement('p');
+  status.className='hint';
+  status.role='status';
+  list.append(status);
+  if(query.length<2) {
+    status.textContent='輸入至少 2 個字元，可查詢會員名單。';
+    return;
+  }
+  status.textContent='查詢中…';
+  rentalMemberSearchTimer=setTimeout(async ()=>{
+    try {
+      const response=await fetch('/desk/members',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({query})
+      });
+      if(!list.isConnected||input.value.trim()!==query) return;
+      if(response.status===401) {
+        location.replace('/desk/lookup');
+        return;
+      }
+      if(!response.ok) throw new Error();
+      const records=await response.json();
+      if(!list.isConnected||input.value.trim()!==query) return;
+      status.textContent=records.length?'':'會員名單沒有符合的資料。';
+      for(const record of records) {
+        addChoice([record.name,record.nickname,record.phone].filter(Boolean).join(' · '),()=>{
+          registryRentalDraft={phone:record.phone,date:view.date,court:view.court,start:view.start,hours:view.duration};
+          get('member-lookup-search').value=query;
+          registrySearch={query,token:'desk',records,message:''};
+          selectedRegistryPhone=record.phone;
+          lookupMember=undefined;
+          staffPage='member-lookup';
+          refresh();
+          get('member-lookup-detail').scrollIntoView({block:'nearest'});
+        });
+      }
+    } catch {
+      if(list.isConnected&&input.value.trim()===query) status.textContent='會員查詢暫時無法完成。';
+    }
+  },250);
+}
 function studentPicker() {
   return '<fieldset class="wide student-picker"><legend>學員</legend>'+
     '<label>搜尋學員姓名<input type="search" data-student-search placeholder="輸入姓名或姓氏"></label>'+
@@ -867,9 +936,11 @@ function refresh() {
     staffPage==='calendar'?'場地行事曆':staffPage==='booking'?get('booking-link').textContent:staffPage==='orders'?'訂單管理':staffPage==='reports'?'報表':staffPage==='reminders'?'明日預約提醒':staffPage==='member-lookup'?'會員查詢':get('wallet-link').textContent;
   get('subtitle').textContent=memberMode?'選擇場地與時段，可用計次券或有效的會員方案預約。':'';
   get('form-title').textContent=editId?'修改時段':mode==='coach'?'安排課程':'選擇時段';
-  const availableCourts = indexed(courts).filter(([id])=>mode!=='member'||id<3);
+  const ticketRental = kind==='場租' && !(view.payment==='plan' && covered(view.member,view.date));
+  const availableCourts = indexed(courts).filter(([id])=>id<3 || (mode!=='member'&&!ticketRental));
   if (!availableCourts.some(([id])=>id===view.court)) view.court=availableCourts[0][0];
   const [open, close]=mode==='member'?publicRentalHours(view.date):staffHours;
+  const canRecordPast=mode==='desk'&&kind==='場租'&&!editId;
   const original=state.items.find(item=>item.id===editId);
   const lessonDurations=[1,2];
   if(lesson&&original?.kind===kind) {
@@ -884,7 +955,7 @@ function refresh() {
   if(multiBlock) view.duration=1;
   const starts=[];
   for(let hour=open;hour+view.duration<=close;hour++) {
-    if(at(view.date,hour)>Date.now()&&!collision(view.date,view.court,hour,hour+view.duration,lesson?view.coach:undefined)) starts.push(hour);
+    if((canRecordPast||at(view.date,hour)>Date.now())&&!collision(view.date,view.court,hour,hour+view.duration,lesson?view.coach:undefined)) starts.push(hour);
   }
   if(original?.date===view.date && !Number.isInteger(original.start) &&
       original.end-original.start===view.duration && at(view.date,original.start)>Date.now() &&
@@ -911,8 +982,8 @@ function refresh() {
   const quotedCost=selectedTopUp?selectedTopUp.rate*view.duration:rentalCost(view.court,view.duration);
   get('form').innerHTML=
     (mode==='member'?'':select('操作','kind',(mode==='desk'?['場租',publicPauseKind,'封鎖','一對一','一對二','團體課','彈性團班']:['一對一','一對二','團體課','彈性團班']).map(x=>[x,bookingKindLabel(x)]),kind))+
-    (lesson?select('教練','coach',indexed(coaches),view.coach):kind==='場租'&&mode==='desk'?select('會員','member',indexed(members),view.member):'')+
-    '<label>日期<input type="date" name="date" value="'+view.date+'" min="'+taipei(new Date())+'"></label>'+
+    (lesson?select('教練','coach',indexed(coaches),view.coach):kind==='場租'&&mode==='desk'?rentalMemberPicker():'')+
+    '<label>日期<input type="date" name="date" value="'+view.date+'"'+(canRecordPast?'':' min="'+taipei(new Date())+'"')+'></label>'+
     select('場地','court',availableCourts,view.court)+
     (multiBlock?select('封鎖方式','blockMode',[['day','整天'],['hours','指定時段']],blockMode):lesson?select('時長','duration',lessonDurations.map(hours=>[hours,hours+' 小時']),view.duration):
       select('時長','duration',Array.from({length:isBlock(kind)?24:8},(_,i)=>[i+1,(i+1)+' 小時']),view.duration))+
@@ -932,6 +1003,8 @@ function refresh() {
       (multiBlock?blockHours.has(hour):view.start===hour)+'">'+clock(hour)+(multiBlock?'–'+clock(hour+1):'')+'</button>').join(''):'<p>沒有可預約的時段</p>')+'</div></div>')+
     '<button class="wide primary"'+((wholeDay?dayStart===undefined||dayConflict:multiBlock?!blockHours.size:view.start===undefined)?' disabled':'')+'>'+(editId?'儲存修改':lesson?'排課並保留場地':kind===publicPauseKind?'暫停自助預約':kind==='封鎖'?'封鎖時段':'確認預約 · 扣 '+quotedCost+' 點')+'</button>'+
     (editId?'<button type="button" class="wide" id="stop-edit">返回新增</button>':'');
+  const rentalSearch=get('form').querySelector('[data-rental-member-search]');
+  if(rentalSearch) searchRentalMembers(rentalSearch);
   if(lesson&&kind!=='彈性團班') {
     get('form').querySelector('[data-student-search]').value=studentQuery;
     updateStudentPicker();
@@ -1507,12 +1580,13 @@ function renderRegistryMatches(query,list,detail) {
     add('h3','代訂球位');
     const form=document.createElement('form');
     form.dataset.registryBooking=selected.phone;
+    const draft=registryRentalDraft?.phone===selected.phone?registryRentalDraft:null;
     form.innerHTML=
       select('計次券','ticket',eligible.map(([index,ticket])=>[index,escapeHtml(ticket.ticket)+' · 剩 '+Number(ticket.remaining)]))+
-      select('球道','court',indexed(courts).filter(([id])=>id!==2))+
-      '<label>日期<input type="date" name="date" min="'+taipei(new Date())+'" required></label>'+
-      select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),13)+
-      '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="1" required></label>'+
+      select('球道','court',indexed(courts).slice(0,2),draft?.court)+
+      '<label>日期<input type="date" name="date" value="'+(draft?.date||taipei(new Date()))+'" required></label>'+
+      select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),draft?.start??13)+
+      '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="'+(draft?.hours??1)+'" required></label>'+
       '<button class="primary" type="submit">代訂並扣次</button>';
     panel.append(form);
   }
@@ -1541,6 +1615,7 @@ async function submitRegistryBooking(body) {
   if(pending) return;
   if(await sharedAction('/desk/member-booking',body)) {
     registryBookingIds.delete(body.phone);
+    registryRentalDraft=undefined;
     registrySearch.query='';
     renderMemberLookup();
     announce(body.action==='cancel'?'已取消預約。':'代訂成功，已扣除計次券。');
@@ -2007,12 +2082,13 @@ get('role').onchange=()=>{
 get('form').onchange=changed;
 get('form').addEventListener('input',event=>{
   if(event.target.name==='capacity') view.capacity=event.target.value;
+  if(event.target.matches('[data-rental-member-search]')) searchRentalMembers(event.target);
   if(!event.target.matches('[data-student-search]')) return;
   studentQuery=event.target.value;
   updateStudentPicker();
 });
 get('form').addEventListener('keydown',event=>{
-  if(event.key==='Enter'&&event.target.matches('[data-student-search]')) event.preventDefault();
+  if(event.key==='Enter'&&event.target.matches('[data-student-search], [data-rental-member-search]')) event.preventDefault();
 });
 get('form').onsubmit=async event=>{
   event.preventDefault();
@@ -2050,7 +2126,7 @@ get('form').onsubmit=async event=>{
     return;
   }
   const keepsOriginalTime=existing?.date===date&&existing.start===start&&existing.end===end;
-  if (open===undefined||(!Number.isInteger(start)&&!keepsOriginalTime)||!Number.isFinite(start)||start<open||end>close||at(date,start)<=Date.now()||
+  if (open===undefined||(!Number.isInteger(start)&&!keepsOriginalTime)||!Number.isFinite(start)||start<open||end>close||(at(date,start)<=Date.now()&&!(role()==='desk'&&kind==='場租'&&!editId))||
       collision(date,court,start,end,lesson?coach:undefined)) return warn('這個時段已無法使用，請重新選擇。');
   if(role()==='member'&&state.items.filter(item=>!item.cancelledAt&&item.kind==='場租'&&item.member===member&&at(item.date,item.start)>Date.now()).length>=5) {
     return warn('每位會員最多可保留 5 筆未開始的預約。');

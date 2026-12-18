@@ -270,6 +270,12 @@ def validate_schedule(items, existing_items):
                 or not 0 <= item["start"] < item["end"] <= 24):
             return False
         previous = existing_by_id.get(item["id"], {})
+        if (item.get("kind") == "場租" and item["court"] >= 3
+                and (item.get("payment", "ticket") in ("ticket", "registry-ticket")
+                     or item.get("bookingSource") == "member")
+                and any(item.get(field) != previous.get(field) for field in
+                        ("kind", "court", "date", "start", "end", "member", "payment", "bookingSource"))):
+            return False
         if item.get("pairRepresentative") is True:
             students = item.get("students")
             if (item.get("kind") != "一對二" or not isinstance(students, list) or len(students) != 1

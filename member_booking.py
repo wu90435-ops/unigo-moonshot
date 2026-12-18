@@ -51,16 +51,16 @@ def apply_member_booking(state, member, source_id, body, now):
         court, start, hours, index = (body[key] for key in ("court", "start", "hours", "ticket"))
         if any(type(value) is not int for value in (court, start, hours, index)):
             raise ValueError
-        if court not in (0, 1, 3, 4) or not 1 <= hours <= 8 or not 0 <= index < len(member["tickets"]):
+        if not 1 <= hours <= 8 or not 0 <= index < len(member["tickets"]):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return 400, "請確認球道、日期、時段和票券。"
+    if court not in (0, 1):
+        return 409, "這張計次券僅可用於 1F-1、1F-2。"
     opening, closing = (11, 19) if day.weekday() == 5 else (13, 21)
     end = start + hours
     if day.weekday() == 6 or not opening <= start < end <= closing:
         return 409, "請選擇球道營業時間內的整點時段。"
-    if datetime.combine(day, time(start), TAIPEI) <= now:
-        return 409, "請選擇尚未開始的時段。"
     ticket = member["tickets"][index]
     expiry = ticket_days(ticket)
     if expiry is None or day > expiry:
@@ -78,5 +78,6 @@ def apply_member_booking(state, member, source_id, body, now):
     ticket["remaining"] = str(balance - hours)
     items.append(dict(id=booking_id, kind="場租", date=day.isoformat(), court=court, start=start, end=end,
                       registryMember=source_id, registryTicket=index, registryName=member["name"],
-                      cost=hours, payment="registry-ticket", bookingSource="desk"))
+                      cost=hours, payment="registry-ticket", bookingSource="desk",
+                      recordedAt=now.isoformat(timespec="seconds")))
     return 200, None
