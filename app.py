@@ -34,6 +34,14 @@ class VercelBookingHandler(Handler):
 def home():
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     notice = '<p style="margin:0;padding:8px;text-align:center;background:#f4f4f4">公開試用版 · 請使用示範身分，勿輸入正式會員資料或付款。 · <a href="/desk/lookup">櫃檯會員查詢</a></p>'
+    lookup = '<div id="member-lookup-detail"></div>'
+    migrated_lookup = (
+        '<section class="panel" aria-label="舊會員查詢">'
+        '<h2>舊會員資料</h2>'
+        '<iframe title="查詢匯入的舊會員" loading="lazy" src="/desk/lookup" '
+        'style="display:block;width:100%;height:480px;border:0"></iframe></section>'
+    )
+    html = html.replace(lookup, lookup + migrated_lookup, 1)
     return html.replace("</header>", "</header>" + notice, 1)
 
 
