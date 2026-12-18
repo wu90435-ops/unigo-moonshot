@@ -1426,14 +1426,98 @@ get('member-lookup-detail').addEventListener('submit',async event=>{
     announce('已登記 iCHEF 入帳並發放 '+ticketName(product)+'。');
   }
 });
+let registrySearch={query:'',token:null,records:[],message:''};
+let selectedRegistryPhone;
+function renderRegistryMatches(query,list,detail) {
+  const {project,key}=get('staff-member-lookup').dataset;
+  if(!project||!key) return false;
+  const token=sessionStorage.getItem('unigo-desk-token');
+  if(!token) {
+    registrySearch={query:'',token:null,records:[],message:''};
+    selectedRegistryPhone=undefined;
+    const link=document.createElement('a');
+    link.href='/desk/lookup';
+    link.textContent='登入櫃檯以查詢會員資料';
+    list.append(link);
+    return false;
+  }
+  if(registrySearch.query!==query||registrySearch.token!==token) {
+    const lookup={query,token,records:[],message:''};
+    registrySearch=lookup;
+    if(query.length>=2) {
+      lookup.message='查詢中…';
+      setTimeout(async ()=>{
+        if(registrySearch!==lookup||role()!=='desk'||staffPage!=='member-lookup') return;
+        try {
+          const response=await fetch(project+'/rest/v1/rpc/unigo_desk_find_members',{
+            method:'POST',
+            headers:{'Content-Type':'application/json',apikey:key,Authorization:'Bearer '+token},
+            body:JSON.stringify({search_text:query})
+          });
+          if(response.status===401||response.status===403) {
+            if(sessionStorage.getItem('unigo-desk-token')===token) sessionStorage.removeItem('unigo-desk-token');
+          } else if(!response.ok) {
+            throw new Error();
+          } else {
+            lookup.records=await response.json();
+            lookup.message=lookup.records.length===25?'顯示前 25 筆，請縮小查詢範圍。':'';
+          }
+        } catch {
+          lookup.message='會員查詢暫時無法完成。';
+        }
+        if(registrySearch===lookup&&role()==='desk'&&staffPage==='member-lookup') renderMemberLookup();
+      },250);
+    }
+  }
+  for(const record of registrySearch.records) {
+    const button=document.createElement('button');
+    button.type='button';
+    button.dataset.registryPhone=record.phone;
+    button.setAttribute('aria-controls','member-lookup-detail');
+    button.setAttribute('aria-pressed',String(record.phone===selectedRegistryPhone));
+    button.textContent=[record.name,record.nickname,record.phone].filter(Boolean).join(' · ');
+    list.append(button);
+  }
+  if(registrySearch.message) {
+    const message=document.createElement('p');
+    message.role='status';
+    message.textContent=registrySearch.message;
+    list.append(message);
+  }
+  const selected=registrySearch.records.find(record=>record.phone===selectedRegistryPhone);
+  if(!selected) return false;
+  detail.hidden=false;
+  detail.replaceChildren();
+  const panel=document.createElement('section');
+  panel.className='panel';
+  detail.append(panel);
+  function add(tag,text) {
+    const item=document.createElement(tag);
+    item.textContent=text;
+    panel.append(item);
+  }
+  add('h2',selected.name);
+  add('p',selected.phone);
+  if(selected.plan) add('p','會員方案 '+selected.plan);
+  if(selected.points!=='') add('p','iCHEF 儲值點數 '+selected.points+'（效期待確認）');
+  for(const ticket of selected.tickets) {
+    add('p',ticket.ticket+' · 剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+
+      ' · 到期日 '+(ticket.expiry||'未填'));
+  }
+  return true;
+}
 function renderMemberLookup() {
   const query=get('member-lookup-search').value.trim();
   const results=members.map((name,id)=>({name,id})).filter(({name})=>name.includes(query));
   if(!results.some(({id})=>id===lookupMember)) lookupMember=undefined;
-  get('member-lookup-results').innerHTML=results.length?results.map(({name,id})=>
+  const list=get('member-lookup-results');
+  list.innerHTML=results.map(({name,id})=>
     '<button type="button" data-lookup-member="'+id+'" aria-pressed="'+(id===lookupMember)+
-    '" aria-controls="member-lookup-detail">'+name+'</button>').join(''):'<p role="status">找不到符合的會員。</p>';
+    '" aria-controls="member-lookup-detail">'+name+'</button>').join('');
   const detail=get('member-lookup-detail');
+  const hasRegistryDetail=renderRegistryMatches(query,list,detail);
+  if(!list.childElementCount) list.textContent='找不到符合的會員。';
+  if(hasRegistryDetail) return;
   detail.hidden=lookupMember===undefined;
   if(detail.hidden) {
     detail.replaceChildren();
@@ -1462,8 +1546,20 @@ function renderMemberLookup() {
       (order.confirmedAt?'<p>'+paymentSummary(order)+'</p>':'')+
       (order.ichefReference?'<p>iCHEF 單號 '+escapeHtml(order.ichefReference)+'</p>':'')+'</div>').join(''):'<p>目前沒有訂單。</p>')+'</section>';
 }
-get('member-lookup-search').addEventListener('input',renderMemberLookup);
+get('member-lookup-search').addEventListener('input',()=>{
+  selectedRegistryPhone=undefined;
+  renderMemberLookup();
+});
 get('member-lookup-results').addEventListener('click',event=>{
+  if(role()!=='desk') return;
+  const registryButton=event.target.closest('[data-registry-phone]');
+  selectedRegistryPhone=registryButton?.dataset.registryPhone;
+  if(registryButton) {
+    lookupMember=undefined;
+    renderMemberLookup();
+    get('member-lookup-results').querySelector('[aria-pressed="true"]')?.focus();
+    return;
+  }
   const button=event.target.closest('[data-lookup-member]');
   if(!button||role()!=='desk') return;
   lookupMember=Number(button.dataset.lookupMember);

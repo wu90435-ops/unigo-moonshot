@@ -34,44 +34,33 @@ class VercelBookingHandler(Handler):
 def home():
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     notice = '<p style="margin:0;padding:8px;text-align:center;background:#f4f4f4">公開試用版 · 請使用示範身分，勿輸入正式會員資料或付款。 · <a href="/desk/lookup">櫃檯會員查詢</a></p>'
-    detail = '<div id="member-lookup-detail"></div>'
-    search_panel = """
-    <iframe id="member-registry" title="會員資料" loading="lazy" src="/desk/lookup?embedded=1"
-      style="display:block;width:100%;height:480px;border:0"></iframe>
-    <script>
-    {
-      const input = document.querySelector('#member-lookup-search');
-      const frame = document.querySelector('#member-registry');
-      input.placeholder = '輸入姓名、暱稱或手機';
-      let timer;
-      function syncRegistry() {
-        clearTimeout(timer);
-        const query = input.value.trim();
-        const doc = frame.contentDocument;
-        const form = doc?.querySelector('#lookup');
-        if (!form) return;
-        form.elements.query.value = query;
-        form.dispatchEvent(new Event('member-query'));
-      }
-      input.addEventListener('input', () => {
-        clearTimeout(timer);
-        timer = setTimeout(syncRegistry, 250);
-      });
-      frame.addEventListener('load', syncRegistry);
-    }
-    </script>
-    """
-    html = html.replace(detail, detail + search_panel, 1)
+    config = desk_config()
+    if config:
+        project, key = config
+        html = html.replace(
+            'id="staff-member-lookup"',
+            f'id="staff-member-lookup" data-project="{escape(project)}" data-key="{escape(key)}"',
+            1,
+        )
+        html = html.replace('輸入姓名或其中一部分', '輸入姓名、暱稱或手機', 1)
     return html.replace("</header>", "</header>" + notice, 1)
+
+
+def desk_config():
+    project = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
+    if project.startswith("https://") and key.startswith("sb_publishable_"):
+        return project, key
+    return None
 
 
 @app.get("/desk/lookup")
 def desk_lookup():
-    project = os.environ.get("SUPABASE_URL", "").rstrip("/")
-    key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
+    config = desk_config()
     headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-    if not project.startswith("https://") or not key.startswith("sb_publishable_"):
+    if not config:
         return Response("櫃檯登入尚未完成設定。", 503, headers=headers, mimetype="text/plain")
+    project, key = config
     page = (ROOT / "desk_lookup.html").read_text(encoding="utf-8")
     return Response(page.replace("__PROJECT__", escape(project)).replace("__KEY__", escape(key)),
                     headers=headers, mimetype="text/html")
