@@ -1,10 +1,12 @@
 import json
 import os
 from email.message import Message
-from html import escape
 from types import SimpleNamespace
 
-from flask import Flask, Response, request
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from flask import Flask, Response, redirect, request
 from psycopg import Error as DatabaseError
 
 from server import Handler, ROOT, booking_store, seed
@@ -30,40 +32,102 @@ class VercelBookingHandler(Handler):
         return self.reply(status, {"error": "查無功能。"})
 
 
-@app.get("/")
-def home():
-    html = (ROOT / "index.html").read_text(encoding="utf-8")
-    notice = '<p style="margin:0;padding:8px;text-align:center;background:#f4f4f4">公開試用版 · 請使用示範身分，勿輸入正式會員資料或付款。 · <a href="/desk/lookup">櫃檯會員查詢</a></p>'
-    config = desk_config()
-    if config:
-        project, key = config
-        html = html.replace(
-            'id="staff-member-lookup"',
-            f'id="staff-member-lookup" data-project="{escape(project)}" data-key="{escape(key)}"',
-            1,
-        )
-        html = html.replace('輸入姓名或其中一部分', '輸入姓名、暱稱或手機', 1)
-    return html.replace("</header>", "</header>" + notice, 1)
+DESK_COOKIE = "__Host-unigo-desk"
 
 
-def desk_config():
+def supabase_post(path, data, token=None):
     project = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
-    if project.startswith("https://") and key.startswith("sb_publishable_"):
-        return project, key
-    return None
+    if not project.startswith("https://") or not key.startswith("sb_publishable_"):
+        return 503, None
+    headers = {"Content-Type": "application/json", "apikey": key}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    call = Request(project + path, data=json.dumps(data).encode(), headers=headers)
+    try:
+        with urlopen(call, timeout=5) as result:
+            body = result.read()
+            return result.status, json.loads(body) if body else None
+    except HTTPError as error:
+        return error.code, None
+    except (URLError, TimeoutError, ValueError):
+        return 503, None
+
+
+def desk_search(token, query):
+    if not token:
+        return 401, None
+    return supabase_post("/rest/v1/rpc/unigo_desk_find_members", {"search_text": query}, token)
+
+
+@app.after_request
+def prevent_staff_data_caching(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.get("/")
+def home():
+    status, _ = desk_search(request.cookies.get(DESK_COOKIE), "")
+    if status != 200:
+        return redirect("/desk/lookup") if status < 500 else (
+            "櫃檯登入服務暫時無法連線。", 503
+        )
+    html = (ROOT / "index.html").read_text(encoding="utf-8")
+    return html.replace('id="staff-member-lookup"',
+                        'id="staff-member-lookup" data-desk-session="active"', 1).replace(
+                            '會員姓名 <input', '會員 <input', 1).replace(
+                            '輸入姓名或其中一部分', '輸入姓名、暱稱或手機', 1)
 
 
 @app.get("/desk/lookup")
 def desk_lookup():
-    config = desk_config()
-    headers = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-    if not config:
-        return Response("櫃檯登入尚未完成設定。", 503, headers=headers, mimetype="text/plain")
-    project, key = config
-    page = (ROOT / "desk_lookup.html").read_text(encoding="utf-8")
-    return Response(page.replace("__PROJECT__", escape(project)).replace("__KEY__", escape(key)),
-                    headers=headers, mimetype="text/html")
+    return Response((ROOT / "desk_lookup.html").read_bytes(), mimetype="text/html")
+
+
+@app.post("/desk/session")
+def desk_login():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return {"error": "請輸入 Email 和密碼。"}, 400
+    email, password = body.get("email"), body.get("password")
+    if not all(isinstance(value, str) and 0 < len(value) <= 1024 for value in (email, password)):
+        return {"error": "請輸入 Email 和密碼。"}, 400
+    status, payload = supabase_post("/auth/v1/token?grant_type=password",
+                                   {"email": email, "password": password})
+    if status != 200 or not isinstance(payload, dict) or not payload.get("access_token"):
+        return {"error": "登入暫時無法完成。" if status >= 500 else "登入失敗，請確認 Email 和密碼。"}, (
+            503 if status >= 500 else 401
+        )
+    token = payload["access_token"]
+    status, _ = desk_search(token, "")
+    if status != 200:
+        return {"error": "暫時無法確認櫃檯權限。" if status >= 500 else "這個帳號沒有櫃檯權限。"}, (
+            503 if status >= 500 else 403
+        )
+    response = Response(status=204)
+    response.set_cookie(DESK_COOKIE, token, secure=True, httponly=True, samesite="Strict", path="/")
+    return response
+
+
+@app.delete("/desk/session")
+def desk_logout():
+    response = Response(status=204)
+    response.delete_cookie(DESK_COOKIE, secure=True, httponly=True, samesite="Strict", path="/")
+    return response
+
+
+@app.post("/desk/members")
+def desk_members():
+    body = request.get_json(silent=True)
+    query = body.get("query") if isinstance(body, dict) else None
+    if not isinstance(query, str) or not 2 <= len(query.strip()) <= 80:
+        return {"error": "請輸入 2 至 80 個字元。"}, 400
+    status, rows = desk_search(request.cookies.get(DESK_COOKIE), query.strip())
+    if status != 200 or not isinstance(rows, list):
+        return {"error": "無法查詢會員資料。"}, 503 if status >= 500 else 401
+    return rows
 
 
 @app.get("/app.js")
@@ -74,6 +138,11 @@ def assets():
 
 @app.route("/api/<path:operation>", methods=["GET", "POST"])
 def api(operation):
+    status, _ = desk_search(request.cookies.get(DESK_COOKIE), "")
+    if status != 200:
+        return {"error": "櫃檯登入已失效或暫時無法驗證。"}, 503 if status >= 500 else 401
+    if operation == "orders":
+        return {"error": "會員自助服務尚未開放。"}, 403
     database_url = os.environ.get("DATABASE_URL")
     handler = VercelBookingHandler(database_url)
     if not database_url:

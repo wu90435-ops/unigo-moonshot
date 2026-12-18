@@ -2,143 +2,42 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UNIGO 櫃檯會員查詢</title>
+<title>UNIGO 櫃檯登入</title>
 <link rel="stylesheet" href="/style.css">
-<style>[hidden]{display:none!important}</style>
-<main data-project="__PROJECT__" data-key="__KEY__">
-  <h1 id="heading">櫃檯登入</h1>
-  <form id="signin" class="panel" hidden>
-    <label>櫃檯 Email<input name="email" type="email" autocomplete="email" required></label>
-    <label>櫃檯密碼<input name="password" type="password" autocomplete="current-password" required></label>
-    <button type="submit">登入櫃檯</button>
-  </form>
-  <form id="lookup" class="panel" hidden>
-    <label id="own-query">會員姓名、暱稱或手機<input name="query" minlength="2" maxlength="80" required></label>
-    <button type="submit" id="own-search">查詢</button>
-    <a href="/#desk" target="_top">進入櫃檯後台</a>
-    <button type="button" id="logout">登出</button>
+<main>
+  <h1>UNIGO 櫃檯登入</h1>
+  <form class="panel">
+    <label>Email<input name="email" type="email" autocomplete="username" required></label>
+    <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="primary" type="submit">登入</button>
   </form>
   <p id="status" role="status"></p>
-  <section id="results"></section>
 </main>
 <script>
-const {project,key}=document.querySelector('main').dataset;
-const signin=document.querySelector('#signin');
-const lookup=document.querySelector('#lookup');
+const form=document.querySelector('form');
 const status=document.querySelector('#status');
-const results=document.querySelector('#results');
-let token=sessionStorage.getItem('unigo-desk-token');
-const heading=document.querySelector('#heading');
-const embedded=new URLSearchParams(location.search).get('embedded')==='1';
-if(embedded) {
-  document.querySelector('#own-query').hidden=true;
-  document.querySelector('#own-search').hidden=true;
-}
-function renderSession() {
-  signin.hidden=Boolean(token);
-  lookup.hidden=!token;
-  heading.textContent=token?'櫃檯後台｜會員查詢':'櫃檯登入';
-}
-renderSession();
-const headers={'Content-Type':'application/json',apikey:key};
-signin.addEventListener('submit',async event=>{
+form.addEventListener('submit',async event=>{
   event.preventDefault();
   const button=event.submitter;
   button.disabled=true;
   status.textContent='正在登入…';
   try {
-    const response=await fetch(project+'/auth/v1/token?grant_type=password',{
-      method:'POST',headers,body:JSON.stringify({
-        email:signin.elements.email.value.trim(),password:signin.elements.password.value
-      })
+    const response=await fetch('/desk/session',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({email:form.elements.email.value.trim(),password:form.elements.password.value})
     });
-    signin.elements.password.value='';
-    if(!response.ok) {
-      status.textContent='登入失敗，請確認 Email 和密碼。';
+    if(response.ok) {
+      location.replace('/');
       return;
     }
     const payload=await response.json();
-    if(!payload.access_token) throw new Error();
-    const access=await fetch(project+'/rest/v1/rpc/unigo_desk_find_members',{
-      method:'POST',headers:{...headers,Authorization:'Bearer '+payload.access_token},
-      body:JSON.stringify({search_text:''})
-    });
-    if(!access.ok) {
-      status.textContent='無法開啟櫃檯查詢，請確認帳號權限。';
-      return;
-    }
-    token=payload.access_token;
-    sessionStorage.setItem('unigo-desk-token',token);
-    window.top.location.assign('/#desk');
-
+    status.textContent=payload.error||'登入失敗，請稍後再試。';
   } catch {
     status.textContent='無法連線，請稍後再試。';
   } finally {
+    form.elements.password.value='';
     button.disabled=false;
   }
 });
-async function signOut() {
-  const oldToken=token;
-  token=null;
-  sessionStorage.removeItem('unigo-desk-token');
-  results.replaceChildren();
-  renderSession();
-  if(oldToken) await fetch(project+'/auth/v1/logout?scope=local',{
-    method:'POST',headers:{...headers,Authorization:'Bearer '+oldToken}
-  }).catch(()=>{});
-}
-document.querySelector('#logout').addEventListener('click',()=>{
-  status.textContent='已登出。';
-  signOut();
-});
-function show(parent,tag,text) {
-  const el=document.createElement(tag);
-  el.textContent=text;
-  parent.append(el);
-  return el;
-}
-let searchVersion=0;
-async function searchMembers() {
-  const version=++searchVersion;
-  const activeToken=token;
-  const query=lookup.elements.query.value.trim();
-  results.replaceChildren();
-  if(!activeToken||query.length<2) {
-    if(activeToken) status.textContent='';
-    return;
-  }
-  status.textContent='查詢中…';
-  try {
-    const response=await fetch(project+'/rest/v1/rpc/unigo_desk_find_members',{
-      method:'POST',headers:{...headers,Authorization:'Bearer '+activeToken},
-      body:JSON.stringify({search_text:query})
-    });
-    if(token!==activeToken||version!==searchVersion) return;
-    if(response.status===401||response.status===403) {
-      signOut();
-      status.textContent='登入已過期，或這個帳號沒有櫃檯權限。';
-      return;
-    }
-    if(!response.ok) throw new Error();
-    const members=await response.json();
-    if(token!==activeToken||version!==searchVersion) return;
-    status.textContent=members.length===25?'顯示前 25 筆，請縮小查詢範圍。':members.length?'找到 '+members.length+' 筆。':'找不到符合的會員。';
-    for(const member of members) {
-      const card=show(results,'details','');
-      card.className='panel';
-      show(card,'summary',[member.name,member.nickname,member.phone].filter(Boolean).join(' · '));
-      if(member.points!=='') show(card,'p','iCHEF 原檔點數 '+member.points+'（效期待確認）');
-      if(member.plan) show(card,'p','原會員方案 '+member.plan);
-      for(const ticket of member.tickets) show(card,'p',ticket.ticket+' · 剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+' · 到期日 '+(ticket.expiry||'未填'));
-    }
-  } catch {
-    if(token===activeToken&&version===searchVersion) status.textContent='查詢暫時無法完成，請稍後再試。';
-  }
-}
-lookup.addEventListener('submit',event=>{
-  event.preventDefault();
-  searchMembers();
-});
-lookup.addEventListener('member-query',searchMembers);
 </script>
 </html>

@@ -77,6 +77,10 @@ async function sharedAction(path,body) {
   let succeeded=false;
   try {
     const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    if(response.status===401&&get('staff-member-lookup').dataset.deskSession==='active') {
+      location.replace('/desk/lookup');
+      return false;
+    }
     const payload=await response.json();
     if(payload?.state) receive(payload);
     if(!response.ok) {
@@ -1429,18 +1433,8 @@ get('member-lookup-detail').addEventListener('submit',async event=>{
 let registrySearch={query:'',token:null,records:[],message:''};
 let selectedRegistryPhone;
 function renderRegistryMatches(query,list,detail) {
-  const {project,key}=get('staff-member-lookup').dataset;
-  if(!project||!key) return false;
-  const token=sessionStorage.getItem('unigo-desk-token');
-  if(!token) {
-    registrySearch={query:'',token:null,records:[],message:''};
-    selectedRegistryPhone=undefined;
-    const link=document.createElement('a');
-    link.href='/desk/lookup';
-    link.textContent='登入櫃檯以查詢會員資料';
-    list.append(link);
-    return false;
-  }
+  if(get('staff-member-lookup').dataset.deskSession!=='active') return false;
+  const token='desk';
   if(registrySearch.query!==query||registrySearch.token!==token) {
     const lookup={query,token,records:[],message:''};
     registrySearch=lookup;
@@ -1449,16 +1443,16 @@ function renderRegistryMatches(query,list,detail) {
       setTimeout(async ()=>{
         if(registrySearch!==lookup||role()!=='desk'||staffPage!=='member-lookup') return;
         try {
-          const response=await fetch(project+'/rest/v1/rpc/unigo_desk_find_members',{
-            method:'POST',
-            headers:{'Content-Type':'application/json',apikey:key,Authorization:'Bearer '+token},
-            body:JSON.stringify({search_text:query})
+          const response=await fetch('/desk/members',{
+            method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({query})
           });
-          if(response.status===401||response.status===403) {
-            if(sessionStorage.getItem('unigo-desk-token')===token) sessionStorage.removeItem('unigo-desk-token');
-          } else if(!response.ok) {
-            throw new Error();
-          } else {
+          if(response.status===401) {
+            location.replace('/desk/lookup');
+            return;
+          }
+          if(!response.ok) throw new Error();
+          {
             lookup.records=await response.json();
             lookup.message=lookup.records.length===25?'顯示前 25 筆，請縮小查詢範圍。':'';
           }
@@ -2146,24 +2140,24 @@ document.addEventListener('submit',async event=>{
   if(await save()) announce('已儲存可上課時間。');
 });
 function openSignedInDesk() {
-  const {project,key}=get('staff-member-lookup').dataset;
-  const token=sessionStorage.getItem('unigo-desk-token');
-  if(!project||!key||!token) return;
+  if(get('staff-member-lookup').dataset.deskSession!=='active') return;
   const picker=get('role');
   picker.value='desk';
-  picker.closest('label').hidden=true;
+  picker.closest('label').style.display='none';
   view.kind='場租';
   view.date=taipei(new Date());
   staffPage=location.hash==='#desk-member-lookup'?'member-lookup':'calendar';
   const logout=document.createElement('button');
   logout.type='button';
   logout.textContent='櫃檯登出';
-  logout.addEventListener('click',()=>{
-    sessionStorage.removeItem('unigo-desk-token');
-    fetch(project+'/auth/v1/logout?scope=local',{
-      method:'POST',headers:{apikey:key,Authorization:'Bearer '+token},keepalive:true
-    }).catch(()=>{});
-    location.replace('/');
+  logout.addEventListener('click',async ()=>{
+    try {
+      const response=await fetch('/desk/session',{method:'DELETE'});
+      if(!response.ok) throw new Error();
+      location.replace('/desk/lookup');
+    } catch {
+      warn('登出未完成，請稍後再試。');
+    }
   });
   document.querySelector('header').append(logout);
 }
@@ -2172,5 +2166,5 @@ refresh();
 syncState();
 setInterval(()=>{
   if(!document.hidden&&!document.activeElement.matches('input,select,textarea')) syncState();
-},2500);
+},10000);
 window.addEventListener('focus',()=>syncState());
