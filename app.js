@@ -1565,14 +1565,61 @@ function renderRegistryMatches(query,list,detail) {
     item.textContent=text;
     panel.append(item);
   }
+  panel.classList.add('registry-member-card');
   add('h2',selected.name);
-  add('p',selected.phone);
-  if(selected.plan) add('p','會員方案 '+selected.plan);
-  if(selected.points!=='') add('p','iCHEF 儲值點數 '+selected.points+'（效期待確認）');
-  for(const ticket of selected.tickets) {
-    add('p',ticket.ticket+' · 剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+
-      ' · 到期日 '+(ticket.expiry||'未填'));
+  const facts=document.createElement('dl');
+  facts.className='ticket-facts';
+  panel.append(facts);
+  for(const [label,value] of [
+    ['手機',selected.phone],['暱稱',selected.nickname],['會員方案',selected.plan]
+  ]) {
+    if(!value) continue;
+    const fact=document.createElement('div');
+    const term=document.createElement('dt');
+    const definition=document.createElement('dd');
+    term.textContent=label;
+    definition.textContent=value;
+    fact.append(term,definition);
+    facts.append(fact);
   }
+  const balances=document.createElement('section');
+  balances.className='registry-balances';
+  panel.append(balances);
+  const title=document.createElement('h3');
+  title.textContent='票券與儲值';
+  balances.append(title);
+  if(selected.points!==''&&selected.points!=null) {
+    const points=document.createElement('p');
+    points.textContent='儲值點數 '+selected.points+' 點（效期待確認）';
+    balances.append(points);
+  }
+  for(const ticket of selected.tickets) {
+    const card=document.createElement('div');
+    card.className='row';
+    const name=document.createElement('strong');
+    const balance=document.createElement('p');
+    name.textContent=ticket.ticket;
+    balance.textContent='剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+
+      ' · 到期日 '+(ticket.expiry||'未填');
+    card.append(name,balance);
+    balances.append(card);
+  }
+  if(!selected.tickets.length&&(selected.points===''||selected.points==null)) {
+    const empty=document.createElement('p');
+    empty.textContent='目前沒有票券或儲值點數。';
+    balances.append(empty);
+  }
+  const draft=registryRentalDraft?.phone===selected.phone?registryRentalDraft:null;
+  if(!draft) return true;
+  const back=document.createElement('button');
+  back.type='button';
+  back.textContent='返回預約管理';
+  back.addEventListener('click',()=>{
+    registryRentalDraft=undefined;
+    staffPage='booking';
+    refresh();
+  });
+  panel.append(back);
   const owner='legacy:'+selected.phone;
   const eligible=selected.tickets.map((ticket,index)=>[index,ticket]).filter(([,ticket])=>
     /^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())&&Number(ticket.remaining)>0);
@@ -1580,7 +1627,6 @@ function renderRegistryMatches(query,list,detail) {
     add('h3','代訂球位');
     const form=document.createElement('form');
     form.dataset.registryBooking=selected.phone;
-    const draft=registryRentalDraft?.phone===selected.phone?registryRentalDraft:null;
     form.innerHTML=
       select('計次券','ticket',eligible.map(([index,ticket])=>[index,escapeHtml(ticket.ticket)+' · 剩 '+Number(ticket.remaining)]))+
       select('球道','court',indexed(courts).slice(0,2),draft?.court)+
@@ -1615,7 +1661,6 @@ async function submitRegistryBooking(body) {
   if(pending) return;
   if(await sharedAction('/desk/member-booking',body)) {
     registryBookingIds.delete(body.phone);
-    registryRentalDraft=undefined;
     registrySearch.query='';
     renderMemberLookup();
     announce(body.action==='cancel'?'已取消預約。':'代訂成功，已扣除計次券。');
@@ -1682,11 +1727,13 @@ function renderMemberLookup() {
       (order.ichefReference?'<p>iCHEF 單號 '+escapeHtml(order.ichefReference)+'</p>':'')+'</div>').join(''):'<p>目前沒有訂單。</p>')+'</section>';
 }
 get('member-lookup-search').addEventListener('input',()=>{
+  registryRentalDraft=undefined;
   selectedRegistryPhone=undefined;
   renderMemberLookup();
 });
 get('member-lookup-results').addEventListener('click',event=>{
   if(role()!=='desk') return;
+  registryRentalDraft=undefined;
   const registryButton=event.target.closest('[data-registry-phone]');
   selectedRegistryPhone=registryButton?.dataset.registryPhone;
   if(registryButton) {
@@ -1704,6 +1751,7 @@ get('member-lookup-results').addEventListener('click',event=>{
 get('staff-menu').addEventListener('click',event=>{
   const button=event.target.closest('[data-page]');
   if(!button) return;
+  registryRentalDraft=undefined;
   staffPage=button.dataset.page;
   announce('');
   refresh();
