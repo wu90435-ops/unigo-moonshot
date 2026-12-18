@@ -255,6 +255,11 @@ def validate_top_up_bookings(items, state):
 
 def validate_schedule(items, existing_items):
     existing_by_id = {item["id"]: item for item in existing_items}
+    incoming_registry = {item.get("id"): item for item in items
+                         if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("registryMember")}
+    existing_registry = {key: item for key, item in existing_by_id.items() if item.get("registryMember")}
+    if incoming_registry != existing_registry:
+        return False
     class_kinds = ("一對一", "一對二", "團體課", "彈性團班")
     ids = set()
     for i, item in enumerate(items):
@@ -332,7 +337,7 @@ BOOKING_KINDS = {"場租", "一對一", "一對二", "團體課", "彈性團班"
 def booking_snapshots(items):
     keys = ("id", "kind", "date", "court", "start", "end", "member", "students", "coach",
             "payment", "planId", "pairRepresentative", "cost", "refundedPoints", "cancelledAt", "cancellationReason",
-            "groupAbsences", "flexEnrollments", "charged")
+            "groupAbsences", "flexEnrollments", "charged", "registryMember", "registryTicket", "registryName")
     return {item["id"]: {key: item[key] for key in keys if key in item}
             for item in items if item.get("kind") in BOOKING_KINDS}
 

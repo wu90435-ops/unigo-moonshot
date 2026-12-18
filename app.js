@@ -83,6 +83,10 @@ async function sharedAction(path,body) {
     }
     const payload=await response.json();
     if(payload?.state) receive(payload);
+    if(path==='/desk/member-booking'&&payload?.member) {
+      const index=registrySearch.records.findIndex(member=>member.phone===payload.member.phone);
+      if(index>=0) registrySearch.records[index]=payload.member;
+    }
     if(!response.ok) {
       await syncState(true);
       const message=payload?.error;
@@ -784,6 +788,7 @@ const options = (list, value) => list.map(([id,name,disabled]) => '<option value
 const indexed = list => list.map((name,id)=>[id,name]);
 const select = (label,name,list,value) => '<label>'+label+'<select name="'+name+'">'+options(list,value)+'</select></label>';
 function canEditBooking(item, mode) {
+  if(item.registryMember) return false;
   const ownPrivateLesson=mode==='coach'&&item.coach===view.coach&&
     (item.kind==='一對一'||item.kind==='一對二');
   return !item.cancelledAt&&at(item.date,item.start)>Date.now()&&(mode==='desk'||ownPrivateLesson);
@@ -952,7 +957,7 @@ function calendarPeriod(date) {
 }
 function calendarEventTitle(item) {
   const names=isGroup(item.kind)?'':isClass(item.kind)?(item.students||[]).map(id=>members[id]).filter(Boolean).join('、'):
-    item.kind==='場租'?members[item.member]:'';
+    item.kind==='場租'?(item.registryName||members[item.member]):'';
   return names||bookingKindLabel(item.kind);
 }
 function calendarEventKind(item) {
@@ -976,7 +981,7 @@ function coachStudentDetails(member) {
 function showCalendarBooking(item,mode) {
   const withRoster=mode==='desk'||(isClass(item.kind)&&item.coach===view.coach);
   const people=item.kind==='場租'?[item.member]:item.students??[];
-  const names=withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
+  const names=item.registryMember?'<p>'+escapeHtml(item.registryName)+'</p>':withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
     (mode==='desk'?'<button type="button" data-calendar-member="'+member+'">'+members[member]+'</button>':
       coachStudentDetails(member))+
     '</li>').join('')+'</ul>':'';
@@ -1014,7 +1019,7 @@ function calendarOverview() {
           const items=entries[date]||[];
           return '<td class="'+(date.slice(0,7)===view.date.slice(0,7)?'':'other-month')+'">'+
             dayButton(date,Number(date.slice(-2)))+
-            items.slice(0,2).map(item=>calendarBookingButton(item,'<strong>'+calendarEventTitle(item)+
+            items.slice(0,2).map(item=>calendarBookingButton(item,'<strong>'+escapeHtml(calendarEventTitle(item))+
               '</strong><span>'+calendarEventKind(item)+clock(item.start)+' · '+courts[item.court]+'</span>','month-event')).join('')+
             (items.length>2?dayButton(date,'另有 '+(items.length-2)+' 筆'):'')+'</td>';
         }).join('')+'</tr>').join('')+'</tbody></table></div>';
@@ -1025,7 +1030,7 @@ function calendarOverview() {
     return '<tr><th scope="row">'+clock(hour)+'</th>'+dates.map(date=>{
       const items=(entries[date]||[]).filter(item=>Math.floor(item.start)===hour);
       return '<td>'+items.map(item=>
-        calendarBookingButton(item,'<strong>'+calendarEventTitle(item)+
+        calendarBookingButton(item,'<strong>'+escapeHtml(calendarEventTitle(item))+
         '</strong><span>'+calendarEventKind(item)+courts[item.court]+'</span><span>'+clock(item.start)+'–'+clock(item.end)+'</span>','week-event')).join('')+'</td>';
     }).join('')+'</tr>';
   });
@@ -1051,7 +1056,7 @@ function renderCalendar(mode) {
         return '<td>'+occupied.map(item=>{
           const type=isClass(item.kind)?'lesson':item.kind==='場租'?'rental':'blocked';
           const detail=isClass(item.kind)?coaches[item.coach]:'';
-          const label='<strong>'+calendarEventTitle(item)+'</strong><span>'+calendarEventKind(item)+clock(item.start)+'–'+clock(item.end)+'</span>'+
+          const label='<strong>'+escapeHtml(calendarEventTitle(item))+'</strong><span>'+calendarEventKind(item)+clock(item.start)+'–'+clock(item.end)+'</span>'+
             (detail&&item.start>=hour?'<span>'+detail+'</span>':'');
           return '<div class="hour-event '+type+'">'+calendarBookingButton(item,label)+'</div>';
         }).join('')+'</td>';
@@ -1318,7 +1323,7 @@ function renderSchedule(mode) {
     const time=clock(item.start)+'–'+clock(item.end);
     const title=bookingKindLabel(item.kind)+(item.cancelledAt?' · '+(item.cancellationReason||'已取消'):'');
     const heading=mode==='desk'?'<details class="schedule-entry" data-schedule-entry="'+item.id+'"'+(openEntries.has(item.id)?' open':'')+'><summary><time>'+time+'</time> <strong>'+title+
-      (item.kind==='場租'?' · '+members[item.member]:isClass(item.kind)&&item.coach!==undefined?' · '+memberCoachLabel(item):'')+
+      (item.kind==='場租'?' · '+escapeHtml(item.registryName||members[item.member]||''):isClass(item.kind)&&item.coach!==undefined?' · '+memberCoachLabel(item):'')+
       (item.cancelledAt?' · '+courts[item.court]:'')+
       '</strong></summary><div class="schedule-entry-body">':
       '<div class="row"><strong>'+title+' · '+courts[item.court]+'</strong><p>'+item.date+'　'+time+'</p>';
@@ -1498,8 +1503,72 @@ function renderRegistryMatches(query,list,detail) {
     add('p',ticket.ticket+' · 剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+
       ' · 到期日 '+(ticket.expiry||'未填'));
   }
+  const owner='legacy:'+selected.phone;
+  const eligible=selected.tickets.map((ticket,index)=>[index,ticket]).filter(([,ticket])=>
+    /^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())&&Number(ticket.remaining)>0);
+  if(eligible.length) {
+    add('h3','代訂球位');
+    const form=document.createElement('form');
+    form.dataset.registryBooking=selected.phone;
+    form.innerHTML=
+      select('計次券','ticket',eligible.map(([index,ticket])=>[index,escapeHtml(ticket.ticket)+' · 剩 '+Number(ticket.remaining)]))+
+      select('球道','court',[[0,'1F-1'],[1,'1F-2']])+
+      '<label>日期<input type="date" name="date" min="'+taipei(new Date())+'" required></label>'+
+      select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),13)+
+      '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="1" required></label>'+
+      '<button class="primary" type="submit">代訂並扣次</button>';
+    panel.append(form);
+  }
+  add('h3','球位預約紀錄');
+  const bookings=state.items.filter(item=>item.registryMember===owner).slice().reverse();
+  if(!bookings.length) add('p','目前沒有球位預約。');
+  for(const item of bookings) {
+    const row=document.createElement('div');
+    row.className='row';
+    row.textContent=item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+
+      (item.cancelledAt?' · 已取消，退回 '+item.refundedPoints+' 次':' · 已扣 '+item.cost+' 次');
+    if(!item.cancelledAt&&at(item.date,item.start)>Date.now()) {
+      const cancel=document.createElement('button');
+      cancel.type='button';
+      cancel.dataset.registryCancel=item.id;
+      cancel.dataset.phone=selected.phone;
+      cancel.textContent='取消預約';
+      row.append(cancel);
+    }
+    panel.append(row);
+  }
   return true;
 }
+const registryBookingIds=new Map();
+async function submitRegistryBooking(body) {
+  if(pending) return;
+  if(await sharedAction('/desk/member-booking',body)) {
+    registryBookingIds.delete(body.phone);
+    registrySearch.query='';
+    renderMemberLookup();
+    announce(body.action==='cancel'?'已取消預約。':'代訂成功，已扣除計次券。');
+  }
+}
+get('member-lookup-detail').addEventListener('submit',event=>{
+  const form=event.target;
+  const phone=form.dataset.registryBooking;
+  if(!phone||role()!=='desk'||pending) return;
+  event.preventDefault();
+  const {date,ticket,court,start,hours}=Object.fromEntries(new FormData(form));
+  const draft=[date,ticket,court,start,hours].join('/');
+  const previous=registryBookingIds.get(phone);
+  const id=previous?.draft===draft?previous.id:crypto.randomUUID();
+  registryBookingIds.set(phone,{id,draft});
+  submitRegistryBooking({action:'book',phone,id,date,ticket:Number(ticket),court:Number(court),
+    start:Number(start),hours:Number(hours)});
+});
+get('member-lookup-detail').addEventListener('click',event=>{
+  const button=event.target.closest('[data-registry-cancel]');
+  if(!button||pending||role()!=='desk') return;
+  if(confirm('確定取消這筆球位預約？距開始至少 24 小時會退回原券。')) {
+    submitRegistryBooking({action:'cancel',phone:button.dataset.phone,id:button.dataset.registryCancel});
+  }
+});
 function renderMemberLookup() {
   const query=get('member-lookup-search').value.trim();
   const results=members.map((name,id)=>({name,id})).filter(({name})=>name.includes(query));
@@ -1683,7 +1752,7 @@ function reportData() {
     return {
       filename:'預約紀錄', headers:['預約編號','日期','開始','結束','球位／場地','類型','教練','會員／學員','狀態','時數'],
       rows:items.map(item=>[item.id,item.date,clock(item.start),clock(item.end),courts[item.court],bookingKindLabel(item.kind),
-        coaches[item.coach]||'',item.kind==='場租'?members[item.member]:(item.students||[]).map(id=>members[id]).join('、'),
+        coaches[item.coach]||'',item.kind==='場租'?(item.registryName||members[item.member]):(item.students||[]).map(id=>members[id]).join('、'),
         bookingStatus(item,Date.now()),item.end-item.start]),
       summary:'共 '+items.length+' 筆 · 含取消 '+items.filter(item=>item.cancelledAt).length+' 筆'
     };

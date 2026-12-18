@@ -1,5 +1,7 @@
 import json
 import os
+from copy import deepcopy
+from datetime import datetime
 from email.message import Message
 from types import SimpleNamespace
 
@@ -9,7 +11,8 @@ from urllib.request import Request, urlopen
 from flask import Flask, Response, redirect, request
 from psycopg import Error as DatabaseError
 
-from server import Handler, ROOT, booking_store, seed
+from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
+from member_booking import apply_member_booking
 
 app = Flask(__name__, static_folder=None)
 app.config["MAX_CONTENT_LENGTH"] = 500000
@@ -128,6 +131,43 @@ def desk_members():
     if status != 200 or not isinstance(rows, list):
         return {"error": "無法查詢會員資料。"}, 503 if status >= 500 else 401
     return rows
+
+
+@app.post("/desk/member-booking")
+def desk_member_booking():
+    status, _ = desk_search(request.cookies.get(DESK_COOKIE), "")
+    if status != 200:
+        return {"error": "請先登入櫃檯。"}, 503 if status >= 500 else 401
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("phone"), str):
+        return {"error": "請先選擇會員。"}, 400
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        return {"error": "尚未設定資料庫。"}, 503
+    source_id = "legacy:" + body["phone"]
+    try:
+        with booking_store(None, url, write=True) as (db, table, placeholder, lock):
+            version, data = db.execute(f"select version,data from {table} where id=1{lock}").fetchone()
+            row = db.execute("select record from unigo_members.imported_members where source_id=%s for update",
+                             (source_id,)).fetchone()
+            if not row:
+                return {"error": "找不到這位會員。"}, 404
+            state, member = json.loads(data), row[0]
+            before = deepcopy(booking_snapshots(state["items"]))
+            status, error = apply_member_booking(state, member, source_id, body, datetime.now(TAIPEI))
+            if error:
+                return {"error": error}, status
+            if booking_snapshots(state["items"]) != before:
+                append_booking_history(state, before)
+                db.execute("update unigo_members.imported_members set record=%s::jsonb where source_id=%s",
+                           (json.dumps(member, ensure_ascii=False), source_id))
+                version += 1
+                db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
+                           (version, json.dumps(state, ensure_ascii=False)))
+        return {"state": state, "version": version, "member": member}
+    except DatabaseError:
+        app.logger.exception("UNIGO member booking database error")
+        return {"error": "暫時無法確認預約結果，請查看會員預約紀錄。"}, 503
 
 
 @app.get("/app.js")
