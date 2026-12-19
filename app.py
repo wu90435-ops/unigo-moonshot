@@ -13,6 +13,7 @@ from psycopg import Error as DatabaseError
 
 from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
 from member_booking import apply_member_booking
+from coach_workspace import COACHES, register_staff_workspace
 from line_login import bind_member, line_login
 
 app = Flask(__name__, static_folder=None)
@@ -65,6 +66,16 @@ def desk_search(token, query):
     return supabase_post("/rest/v1/rpc/unigo_desk_find_members", {"search_text": query}, token)
 
 
+def coach_access(token):
+    if not token:
+        return 401, None
+    status, coach = supabase_post("/rest/v1/rpc/unigo_current_coach", {}, token)
+    return status, coach if status == 200 and type(coach) is int and 0 <= coach < len(COACHES) else None
+
+
+register_staff_workspace(app, DESK_COOKIE, desk_search, coach_access)
+
+
 @app.after_request
 def prevent_staff_data_caching(response):
     response.headers["Cache-Control"] = "no-store"
@@ -108,9 +119,12 @@ def desk_login():
     token = payload["access_token"]
     status, _ = desk_search(token, "")
     if status != 200:
-        return {"error": "暫時無法確認櫃檯權限。" if status >= 500 else "這個帳號沒有櫃檯權限。"}, (
-            503 if status >= 500 else 403
-        )
+        coach_status, coach = coach_access(token)
+        if coach is None:
+            unavailable = max(status, coach_status) >= 500
+            return {"error": "暫時無法確認工作台權限。" if unavailable else "這個帳號沒有工作台權限。"}, (
+                503 if unavailable else 403
+            )
     response = Response(status=204)
     response.set_cookie(DESK_COOKIE, token, secure=True, httponly=True, samesite="Strict", path="/")
     return response

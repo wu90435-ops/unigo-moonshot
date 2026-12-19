@@ -62,6 +62,9 @@ PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 .staff-nav{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-bottom:16px}
 .staff-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:16px}
 .staff-grid>*{min-width:0}.staff-grid iframe{width:100%;height:80vh;min-height:480px;border:0}
+.coach-picker{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+.coach-picker a{padding:6px 10px;border-radius:8px;background:#eef2e9;color:#233b2d}
+.coach-picker a[aria-current=page]{background:#233b2d;color:white}
 .coach-lessons{display:grid;gap:12px}.coach-lessons form{margin-top:10px}
 @media(max-width:850px){.staff-grid{grid-template-columns:minmax(0,1fr)}}
 </style><main>{{ body }}</main></html>"""
@@ -92,6 +95,10 @@ document.querySelector('#staff-logout').addEventListener('click', async () => {
 
 COACH = """
 <h1>{{ name }}</h1>
+{% if desk %}<nav class="coach-picker" aria-label="選擇教練">
+{% for coach_name in coaches %}<a href="/coach?coach={{ loop.index0 }}"
+{% if loop.index0 == coach %}aria-current="page"{% endif %}>{{ coach_name }}</a>{% endfor %}
+</nav>{% endif %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 <section class="panel"><h2>可上課時段</h2>
 <form method="post"><input type="hidden" name="action" value="availability">
@@ -123,21 +130,31 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
         if not token:
             return redirect("/desk/lookup")
         desk_status, _ = desk_search(token, "")
-        coach_status, coach = coach_access(token)
-        if desk_status != 200 and coach is None:
+        can_open_desk = desk_status == 200
+        coach_status, coach = (200, None) if can_open_desk else coach_access(token)
+        if not can_open_desk and coach is None:
             if max(desk_status, coach_status) >= 500:
                 return "暫時無法確認工作台權限。", 503
             return redirect("/desk/lookup")
-        body = render_template_string(STAFF, coach=coach is not None, desk=desk_status == 200)
+        body = render_template_string(STAFF, coach=can_open_desk or coach is not None, desk=can_open_desk)
         return render_template_string(PAGE, title="工作台", body=Markup(body))
 
     @app.route("/coach", methods=["GET", "POST"])
     def coach_workspace():
-        status, coach = coach_access(request.cookies.get(cookie))
-        if coach is None:
-            return "暫時無法確認教練權限。" if status >= 500 else "請使用有教練權限的帳號登入工作台。", (
-                503 if status >= 500 else 403
-            )
+        token = request.cookies.get(cookie)
+        desk_status, _ = desk_search(token, "")
+        can_open_desk = desk_status == 200
+        if can_open_desk:
+            selected = request.args.get("coach", "0")
+            if selected not in tuple(map(str, range(len(COACHES)))):
+                return "請選擇有效的教練。", 400
+            coach = int(selected)
+        else:
+            status, coach = coach_access(token)
+            if coach is None:
+                unavailable = max(desk_status, status) >= 500
+                return ("暫時無法確認教練權限。" if unavailable else "請使用有教練或櫃檯權限的帳號登入工作台。",
+                        503 if unavailable else 403)
         url = os.environ.get("DATABASE_URL")
         if not url:
             return "尚未設定資料庫。", 503
@@ -166,7 +183,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
         except DatabaseError:
             return "暫時無法存取課表。", 503
         if write and not error:
-            return redirect("/coach?saved=1", code=303)
+            url = f"/coach?coach={coach}&saved=1" if can_open_desk else "/coach?saved=1"
+            return redirect(url, code=303)
         lessons = sorted((item for item in state["items"] if item.get("coach") == coach
                           and item.get("kind") in LESSONS), key=lambda item: (item["date"], item["start"]),
                          reverse=True)
@@ -175,7 +193,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
                               if key.startswith(f"{coach}/") and key.split("/", 1)[1] >= now.date().isoformat())
         body = render_template_string(COACH, name=COACHES[coach], notice=error or notice, clock=clock,
                                       today=now.date().isoformat(), now=now.strftime("%Y-%m-%dT%H:%M"),
-                                      courts=COURTS, lessons=lessons, availability=availability)
+                                      courts=COURTS, lessons=lessons, availability=availability,
+                                      desk=can_open_desk, coach=coach, coaches=COACHES)
         return render_template_string(PAGE, title="教練課表", body=Markup(body)), (
             400 if error else 200
         )
