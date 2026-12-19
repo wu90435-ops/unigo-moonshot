@@ -13,8 +13,10 @@ from psycopg import Error as DatabaseError
 
 from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
 from member_booking import apply_member_booking
+from line_login import line_login
 
 app = Flask(__name__, static_folder=None)
+app.register_blueprint(line_login)
 app.config["MAX_CONTENT_LENGTH"] = 500000
 
 
