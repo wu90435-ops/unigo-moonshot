@@ -85,11 +85,16 @@ def member_portal(member, bookings, orders, logout):
         ("結帳紀錄", record_list(order_rows, "目前沒有結帳紀錄。")),
         ("我的票券", record_list(ticket_rows, "目前沒有票券。")),
         ("個人資訊", member_facts((
-            ("姓名", member.get("name")), ("暱稱", member.get("nickname")), ("手機", member.get("phone")),
+            ("姓名", member.get("name")), ("暱稱", member.get("nickname")),
+            ("信箱", member.get("email")), ("手機", member.get("phone")),
+            ("生日", member.get("birthday")),
         ))),
     )
-    cards = "".join(f'<section class="member-card"><h2>{title}</h2>{body}</section>'
-                    for title, body in sections)
+    cards = "".join(
+        f'<details class="member-card" name="member-sections"><summary>{title}</summary>'
+        f'<div class="member-card-content">{body}</div></details>'
+        for title, body in sections
+    )
     return Response(
         '<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -102,9 +107,15 @@ def member_portal(member, bookings, orders, logout):
         '.member-header form{display:block;margin:0}'
         '.member-header button{background:#fff;color:#233b2d;white-space:nowrap}'
         '.member-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}'
-        '.member-card{min-width:0;padding:20px;background:#fff;border:1px solid #dce3d8;'
+        '.member-card{min-width:0;background:#fff;border:1px solid #dce3d8;'
         'border-radius:16px;overflow-wrap:anywhere}'
-        '.member-card h2{font-size:19px;margin:0 0 12px;color:#233b2d}'
+        '.member-card summary{padding:18px 20px;font-size:18px;font-weight:700;color:#233b2d;cursor:pointer}'
+        '.member-card summary:focus-visible,.member-booking:focus-visible{outline:2px solid #233b2d;outline-offset:3px}'
+        '.member-card-content{padding:0 20px 16px;max-height:min(55vh,440px);overflow:auto}'
+        '.member-booking{display:flex;align-items:center;justify-content:space-between;gap:12px;'
+        'padding:15px 20px;margin-bottom:16px;background:#e7efdf;color:#233b2d;'
+        'border-radius:14px;font-weight:700;text-decoration:none}'
+        '.member-booking span{font-size:14px;font-weight:500}'
         '.member-card ul{padding:0;margin:0;list-style:none}'
         '.member-card li{padding:10px 0}.member-card li+li{border-top:1px solid #dce3d8}'
         '.member-card p{margin:4px 0;color:#536250}.member-card dl{margin:6px 0 0}'
@@ -113,7 +124,9 @@ def member_portal(member, bookings, orders, logout):
         '@media(max-width:640px){.member-grid{grid-template-columns:1fr}}'
         '</style><main class="member-portal"><div class="member-header"><div>'
         '<span>UNIGO X MOONSHOT</span><h1>會員中心</h1></div>' + logout +
-        '</div><div class="member-grid">' + cards + '</div></main></html>',
+        '</div><a class="member-booking" href="https://line.me/R/ti/p/%40ngk7809v">'
+        '預約服務<span>使用官方 LINE</span></a>'
+        '<div class="member-grid">' + cards + '</div></main></html>',
         mimetype="text/html",
         headers={"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
     )
