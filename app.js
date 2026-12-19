@@ -1609,6 +1609,15 @@ function renderRegistryMatches(query,list,detail) {
     empty.textContent='目前沒有票券或儲值點數。';
     balances.append(empty);
   }
+  const binding=document.createElement('details');
+  const bindingTitle=document.createElement('summary');
+  bindingTitle.textContent='綁定 LINE';
+  const bindingForm=document.createElement('form');
+  bindingForm.dataset.lineBindingPhone=selected.phone;
+  bindingForm.innerHTML='<label>一次性綁定碼<input name="code" minlength="12" maxlength="12" required autocomplete="off"></label>'+
+    '<button type="submit">確認綁定</button><p class="wide" role="status"></p>';
+  binding.append(bindingTitle,bindingForm);
+  panel.append(binding);
   const draft=registryRentalDraft?.phone===selected.phone?registryRentalDraft:null;
   if(draft) {
     const back=document.createElement('button');
@@ -1685,8 +1694,31 @@ async function submitRegistryBooking(body) {
     announce(body.action==='cancel'?'已取消預約。':'代訂成功，已扣除計次券。');
   }
 }
-get('member-lookup-detail').addEventListener('submit',event=>{
+get('member-lookup-detail').addEventListener('submit',async event=>{
   const form=event.target;
+  const bindingPhone=form.dataset.lineBindingPhone;
+  if(bindingPhone) {
+    event.preventDefault();
+    if(role()!=='desk') return;
+    const button=form.querySelector('button');
+    const status=form.querySelector('[role="status"]');
+    button.disabled=true;
+    try {
+      const response=await fetch('/desk/line-binding',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({phone:bindingPhone,code:form.elements.code.value.trim()})
+      });
+      if(response.status===401) return location.replace('/desk/lookup');
+      const result=await response.json();
+      status.textContent=response.ok?'已完成 LINE 綁定。':result.error;
+      if(response.ok) form.reset();
+    } catch {
+      status.textContent='暫時無法確認綁定結果。';
+    } finally {
+      button.disabled=false;
+    }
+    return;
+  }
   const phone=form.dataset.registryBooking;
   if(!phone||role()!=='desk'||pending) return;
   event.preventDefault();

@@ -13,7 +13,7 @@ from psycopg import Error as DatabaseError
 
 from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
 from member_booking import apply_member_booking
-from line_login import line_login
+from line_login import bind_member, line_login
 
 app = Flask(__name__, static_folder=None)
 app.register_blueprint(line_login)
@@ -133,6 +133,17 @@ def desk_members():
     if status != 200 or not isinstance(rows, list):
         return {"error": "無法查詢會員資料。"}, 503 if status >= 500 else 401
     return rows
+
+
+@app.post("/desk/line-binding")
+def desk_line_binding():
+    status, _ = desk_search(request.cookies.get(DESK_COOKIE), "")
+    if status != 200:
+        return {"error": "請先登入櫃檯。"}, 503 if status >= 500 else 401
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or any(not isinstance(body.get(key), str) for key in ("phone", "code")):
+        return {"error": "請選擇會員並輸入綁定碼。"}, 400
+    return bind_member("legacy:" + body["phone"], body["code"].strip())
 
 
 @app.post("/desk/member-booking")
