@@ -2,10 +2,10 @@
 <html lang="zh-Hant">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UNIGO 櫃檯登入</title>
+<title>UNIGO 工作台登入</title>
 <link rel="stylesheet" href="/style.css">
 <main>
-  <h1>UNIGO 櫃檯登入</h1>
+  <h1>UNIGO 工作台登入</h1>
   <form class="panel">
     <label>Email<input name="email" type="email" autocomplete="username" required></label>
     <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
@@ -27,7 +27,7 @@ form.addEventListener('submit',async event=>{
       body:JSON.stringify({email:form.elements.email.value.trim(),password:form.elements.password.value})
     });
     if(response.ok) {
-      location.replace('/');
+      location.replace('/staff');
       return;
     }
     const payload=await response.json();
