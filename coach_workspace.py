@@ -132,11 +132,11 @@ PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 .coach-picker a[aria-current=page]{background:#233b2d;color:white}
 .coach-lessons{display:grid;gap:12px}.coach-lessons form{margin-top:10px}
 @media(max-width:850px){.staff-grid{grid-template-columns:minmax(0,1fr)}}
-</style><main>{{ body }}</main></html>"""
+</style><main{% if embedded %} style="width:100%;margin:0"{% endif %}>{{ body }}</main></html>"""
 
 COACH = """
 <h1>{{ name }}</h1>
-<p><button id="coach-logout" type="button">登出</button>{% if desk %} · <a href="/">返回櫃檯</a>{% endif %} <span id="coach-logout-status" role="status"></span></p>
+{% if not embedded %}<p><button id="coach-logout" type="button">登出</button>{% if desk %} · <a href="/">返回櫃檯</a>{% endif %} <span id="coach-logout-status" role="status"></span></p>
 <script>
 document.querySelector('#coach-logout').addEventListener('click', async () => {
   try {
@@ -145,9 +145,9 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
   } catch {}
   document.querySelector('#coach-logout-status').textContent='登出未完成，請再試一次。';
 });
-</script>
+</script>{% endif %}
 {% if desk %}<nav class="coach-picker" aria-label="選擇教練">
-{% for coach_name in coaches %}<a href="/coach?coach={{ loop.index0 }}"
+{% for coach_name in coaches %}<a href="{{ schedule_path }}?coach={{ loop.index0 }}"
 {% if loop.index0 == coach %}aria-current="page"{% endif %}>{{ coach_name }}</a>{% endfor %}
 </nav>{% endif %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
@@ -202,11 +202,15 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
             return redirect("/desk/lookup")
         return redirect("/" if can_open_desk else "/coach")
 
+    @app.route("/desk/student-scheduling", methods=["GET", "POST"])
     @app.route("/coach", methods=["GET", "POST"])
     def coach_workspace():
+        embedded = request.path == "/desk/student-scheduling"
         token = request.cookies.get(cookie)
         desk_status, _ = desk_search(token, "")
         can_open_desk = desk_status == 200
+        if embedded and not can_open_desk:
+            return ("暫時無法確認櫃檯權限。", 503) if desk_status >= 500 else ("請重新登入櫃檯。", 403)
         if can_open_desk:
             selected = request.args.get("coach", "0")
             if selected not in tuple(map(str, range(len(COACHES)))):
@@ -254,7 +258,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
         except DatabaseError:
             return "暫時無法存取課表。", 503
         if write and not error:
-            url = f"/coach?coach={coach}&saved=1" if can_open_desk else "/coach?saved=1"
+            url = f"{request.path}?coach={coach}&saved=1" if can_open_desk else "/coach?saved=1"
             return redirect(url, code=303)
         lessons = sorted((item for item in state["items"] if item.get("coach") == coach
                           and item.get("kind") in LESSONS), key=lambda item: (item["date"], item["start"]),
@@ -266,7 +270,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
                                       today=now.date().isoformat(), now=now.strftime("%Y-%m-%dT%H:%M"),
                                       courts=COURTS, lessons=lessons, availability=availability,
                                       desk=can_open_desk, coach=coach, coaches=COACHES,
+                                      embedded=embedded, schedule_path=request.path,
                                       kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4())
-        return render_template_string(PAGE, title="教練課表", body=Markup(body)), (
+        return render_template_string(PAGE, title="教練課表", body=Markup(body), embedded=embedded), (
             400 if error else 200
         )

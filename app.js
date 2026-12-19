@@ -916,6 +916,14 @@ function refresh() {
   if(!get('staff-reports').hidden) renderReports();
   get('staff-orders').hidden=mode!=='desk'||staffPage!=='orders';
   if(!get('staff-orders').hidden) renderOrders();
+  const canScheduleStudents=mode==='desk'&&get('staff-member-lookup').dataset.deskSession==='active';
+  get('student-scheduling-link').hidden=!canScheduleStudents;
+  const scheduling=get('student-scheduling');
+  scheduling.hidden=!canScheduleStudents||staffPage!=='student-scheduling';
+  if(!scheduling.hidden) {
+    const frame=scheduling.querySelector('iframe');
+    if(!frame.hasAttribute('src')) frame.src='/desk/student-scheduling';
+  }
   get('member-lookup-link').hidden=mode!=='desk';
   get('staff-member-lookup').hidden=mode!=='desk'||staffPage!=='member-lookup';
   if(!get('staff-member-lookup').hidden) renderMemberLookup();
@@ -934,7 +942,7 @@ function refresh() {
   get('wallet').hidden=!memberMode&&staffPage!=='wallet';
   get('workspace').dataset.page=memberMode?'member':staffPage;
   get('title').textContent=memberMode?'預約球位':
-    staffPage==='calendar'?'場地行事曆':staffPage==='booking'?get('booking-link').textContent:staffPage==='orders'?'訂單管理':staffPage==='reports'?'報表':staffPage==='reminders'?'明日預約提醒':staffPage==='member-lookup'?'會員查詢':get('wallet-link').textContent;
+    staffPage==='calendar'?'場地行事曆':staffPage==='booking'?get('booking-link').textContent:staffPage==='orders'?'訂單管理':staffPage==='reports'?'報表':staffPage==='reminders'?'明日預約提醒':staffPage==='member-lookup'?'會員查詢':staffPage==='student-scheduling'?'學生排課':get('wallet-link').textContent;
   get('subtitle').textContent=memberMode?'選擇場地與時段，可用計次券或有效的會員方案預約。':'';
   get('form-title').textContent=editId?'修改時段':mode==='coach'?'安排課程':'選擇時段';
   const ticketRental = kind==='場租' && !(view.payment==='plan' && covered(view.member,view.date));
@@ -1800,6 +1808,20 @@ get('member-lookup-results').addEventListener('click',event=>{
   lookupMember=Number(button.dataset.lookupMember);
   renderMemberLookup();
   get('member-lookup-results').querySelector('[aria-pressed="true"]').focus();
+});
+const schedulingFrame=get('student-scheduling').querySelector('iframe');
+let schedulingResize;
+schedulingFrame.addEventListener('load',()=>{
+  schedulingResize?.disconnect();
+  const content=schedulingFrame.contentDocument?.querySelector('main');
+  if(!content) return;
+  const resize=()=>{ schedulingFrame.style.height=Math.ceil(content.getBoundingClientRect().height+16)+'px'; };
+  resize();
+  if(typeof ResizeObserver!=='undefined') {
+    schedulingResize=new ResizeObserver(resize);
+    schedulingResize.observe(content);
+  }
+  if(new URL(schedulingFrame.contentWindow.location.href).searchParams.get('saved')==='1') syncState();
 });
 get('staff-menu').addEventListener('click',event=>{
   const button=event.target.closest('[data-page]');

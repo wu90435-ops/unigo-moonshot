@@ -91,7 +91,6 @@ def home():
             "櫃檯登入服務暫時無法連線。", 503
         )
     html = (ROOT / "index.html").read_text(encoding="utf-8")
-    html = html.replace('</header>', '<a href="/coach">學生排課</a></header>', 1)
     return html.replace('id="staff-member-lookup"',
                         'id="staff-member-lookup" data-desk-session="active"', 1).replace(
                             '會員姓名 <input', '會員 <input', 1).replace(
