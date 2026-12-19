@@ -36,8 +36,104 @@ def message(text, status=200):
         '<main><h1>UNIGO X MOONSHOT</h1><p>' + text + '</p>'
         '<p><a href="/member/line">返回 LINE 登入</a></p></main></html>',
         status=status, mimetype="text/html",
-        headers={"Referrer-Policy": "no-referrer"},
+        headers={"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
     )
+
+
+def member_value(value):
+    return escape(str(value)) if value is not None and value != "" else "未填"
+
+
+def member_facts(fields):
+    return "<dl>" + "".join(
+        f"<div><dt>{label}</dt><dd>{member_value(value)}</dd></div>" for label, value in fields
+    ) + "</dl>"
+
+
+def record_list(rows, empty):
+    if not rows:
+        return f'<p class="member-empty">{empty}</p>'
+    return "<ul>" + "".join(f"<li>{row}</li>" for row in rows) + "</ul>"
+
+
+def member_portal(member, bookings, orders, logout):
+    courts = ("1F-1", "1F-2", "VIP", "2F-1", "2F-2")
+    booking_rows = []
+    for item in bookings:
+        court = item.get("court")
+        court_name = courts[court] if isinstance(court, int) and 0 <= court < len(courts) else court
+        title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
+        time_range = f'{member_value(item.get("start"))}–{member_value(item.get("end"))}'
+        status = "已取消" if item.get("cancelledAt") else "已預約"
+        booking_rows.append(f'<strong>{title}</strong><p>{time_range} · {member_value(court_name)} · {status}</p>')
+
+    order_rows = []
+    for order in orders:
+        date = str(order.get("createdAt") or "")[:10]
+        total = order.get("total")
+        amount = f"NT$ {total:,.0f}" if isinstance(total, (int, float)) else member_value(total)
+        status = "已收款" if order.get("confirmedAt") else "待確認匯款"
+        order_rows.append(f'<strong>{member_value(date)} · {amount}</strong><p>{status}</p>')
+
+    ticket_rows = [
+        f'<strong>{member_value(ticket.get("ticket"))}</strong>' + member_facts((
+            ("剩餘次數", ticket.get("remaining")), ("到期日", ticket.get("expiry")),
+        )) for ticket in member.get("tickets") or []
+    ]
+    sections = (
+        ("預約紀錄", record_list(booking_rows, "目前沒有預約紀錄。")),
+        ("結帳紀錄", record_list(order_rows, "目前沒有結帳紀錄。")),
+        ("我的票券", record_list(ticket_rows, "目前沒有票券。")),
+        ("個人資訊", member_facts((
+            ("姓名", member.get("name")), ("暱稱", member.get("nickname")), ("手機", member.get("phone")),
+        ))),
+    )
+    cards = "".join(f'<section class="member-card"><h2>{title}</h2>{body}</section>'
+                    for title, body in sections)
+    return Response(
+        '<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>會員中心｜UNIGO X MOONSHOT</title><link rel="stylesheet" href="/style.css">'
+        '<style>'
+        '.member-portal{max-width:900px;margin:24px auto;padding-bottom:16px}'
+        '.member-header{display:flex;justify-content:space-between;align-items:center;gap:16px;'
+        'padding:22px;background:#233b2d;color:#fff;border-radius:18px;margin-bottom:16px}'
+        '.member-header h1{margin:4px 0 0;font-size:clamp(24px,5vw,34px)}'
+        '.member-header form{display:block;margin:0}'
+        '.member-header button{background:#fff;color:#233b2d;white-space:nowrap}'
+        '.member-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}'
+        '.member-card{min-width:0;padding:20px;background:#fff;border:1px solid #dce3d8;'
+        'border-radius:16px;overflow-wrap:anywhere}'
+        '.member-card h2{font-size:19px;margin:0 0 12px;color:#233b2d}'
+        '.member-card ul{padding:0;margin:0;list-style:none}'
+        '.member-card li{padding:10px 0}.member-card li+li{border-top:1px solid #dce3d8}'
+        '.member-card p{margin:4px 0;color:#536250}.member-card dl{margin:6px 0 0}'
+        '.member-card dl div{display:grid;grid-template-columns:6em minmax(0,1fr);gap:8px;padding:3px 0}'
+        '.member-card dt{color:#536250}.member-card dd{margin:0;font-weight:600}'
+        '@media(max-width:640px){.member-grid{grid-template-columns:1fr}}'
+        '</style><main class="member-portal"><div class="member-header"><div>'
+        '<span>UNIGO X MOONSHOT</span><h1>會員中心</h1></div>' + logout +
+        '</div><div class="member-grid">' + cards + '</div></main></html>',
+        mimetype="text/html",
+        headers={"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
+    )
+
+
+def member_history(db, source_id):
+    bookings, orders = [], []
+    records = db.execute("""
+        select collection.kind, entry.value
+        from unigo_demo.state s
+        cross join (values ('items'), ('checkoutOrders')) as collection(kind)
+        cross join lateral jsonb_array_elements(coalesce(
+            nullif(s.data::jsonb -> collection.kind, 'null'::jsonb), '[]'::jsonb
+        )) with ordinality as entry(value, position)
+        where s.id=1 and entry.value ->> 'registryMember' = %s
+        order by collection.kind, entry.position desc
+    """, (source_id,))
+    for kind, record in records:
+        (bookings if kind == "items" else orders).append(record)
+    return bookings, orders
 
 
 @line_login.get("/member/line")
@@ -48,17 +144,19 @@ def member_line():
     try:
         with member_database() as db:
             row = db.execute("""
-                select m.record, s.binding_code, s.binding_expires_at > now()
+                select m.record, s.binding_code, s.binding_expires_at > now(), m.source_id
                 from unigo_members.line_sessions s
                 left join unigo_members.line_bindings b using (channel_id, line_subject)
                 left join unigo_members.imported_members m using (source_id)
                 where s.session_token=%s and s.expires_at > now()
             """, (token,)).fetchone()
+            if row and row[0]:
+                bookings, orders = member_history(db, row[3])
     except DatabaseError:
         return message("暫時無法讀取會員資料。", 503)
     if not row:
         return redirect("/member/line/start")
-    member, code, code_valid = row
+    member, code, code_valid, _ = row
     logout = '<form method="post" action="/member/line/logout"><button>登出</button></form>'
     if not member:
         if code and code_valid:
@@ -66,13 +164,7 @@ def member_line():
                            '</strong> 交給櫃檯核對。有效期限 10 分鐘。 '
                            '<a href="/member/line">重新整理查看綁定結果</a>' + logout)
         return message('綁定碼已過期。<a href="/member/line/start">重新登入取得新碼</a>' + logout)
-    rows = '<li>'.join(
-        escape(str(entry["ticket"])) + ' · 剩餘 ' + escape(str(entry.get("remaining") or "未填")) +
-        ' · 到期日 ' + escape(str(entry.get("expiry") or "未填"))
-        for entry in member.get("tickets", [])
-    )
-    tickets = '<ul><li>' + rows.replace('<li>', '</li><li>') + '</li></ul>' if rows else '<p>目前沒有票券。</p>'
-    return message(escape(member["name"]) + ' · 我的票券' + tickets + logout)
+    return member_portal(member, bookings, orders, logout)
 
 
 def member_database():
