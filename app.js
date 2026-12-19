@@ -1614,7 +1614,7 @@ function renderRegistryMatches(query,list,detail) {
   bindingTitle.textContent='綁定 LINE';
   const bindingForm=document.createElement('form');
   bindingForm.dataset.lineBindingPhone=selected.phone;
-  bindingForm.innerHTML='<label>一次性綁定碼<input name="code" minlength="12" maxlength="12" required autocomplete="off"></label>'+
+  bindingForm.innerHTML='<label>一次性綁定碼<input name="code" inputmode="numeric" pattern="[0-9]{6}|[A-Za-z0-9_\\-]{12}" maxlength="12" placeholder="6 位數字" required autocomplete="off"></label>'+
     '<button type="submit">確認綁定</button><p class="wide" role="status"></p>';
   binding.append(bindingTitle,bindingForm);
   panel.append(binding);
@@ -2380,6 +2380,10 @@ document.addEventListener('submit',async event=>{
   state.availability[view.coach+'/'+date]=[from,to];
   if(await save()) announce('已儲存可上課時間。');
 });
+if (location.hash === '#desk-member-lookup' && get('desk-import-lookup')) {
+  get('role').value = 'desk';
+  staffPage = 'member-lookup';
+}
 function openSignedInDesk() {
   if(get('staff-member-lookup').dataset.deskSession!=='active') return;
   const picker=get('role');
