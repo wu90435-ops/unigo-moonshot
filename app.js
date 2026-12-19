@@ -788,6 +788,7 @@ const options = (list, value) => list.map(([id,name,disabled]) => '<option value
 const indexed = list => list.map((name,id)=>[id,name]);
 const select = (label,name,list,value) => '<label>'+label+'<select name="'+name+'">'+options(list,value)+'</select></label>';
 function canEditBooking(item, mode) {
+  if(item.registryStudents?.length) return false;
   if(item.registryMember) return false;
   const ownPrivateLesson=mode==='coach'&&item.coach===view.coach&&
     (item.kind==='一對一'||item.kind==='一對二');
@@ -1029,7 +1030,8 @@ function calendarPeriod(date) {
   return Array.from({length:42},(_,i)=>shiftDate(start,i));
 }
 function calendarEventTitle(item) {
-  const names=isGroup(item.kind)?'':isClass(item.kind)?(item.students||[]).map(id=>members[id]).filter(Boolean).join('、'):
+  const names=item.registryStudents?.length?item.registryStudents.map(student=>student.name).join('、'):
+    isGroup(item.kind)?'':isClass(item.kind)?(item.students||[]).map(id=>members[id]).filter(Boolean).join('、'):
     item.kind==='場租'?(item.registryName||members[item.member]):'';
   return names||bookingKindLabel(item.kind);
 }

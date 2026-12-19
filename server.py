@@ -6,6 +6,9 @@ import json
 import os
 import sqlite3
 import uuid
+import io
+import zipfile
+from tempfile import NamedTemporaryFile
 from datetime import date, datetime, time, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -258,7 +261,11 @@ def validate_schedule(items, existing_items):
     incoming_registry = {item.get("id"): item for item in items
                          if isinstance(item, dict) and isinstance(item.get("id"), str) and item.get("registryMember")}
     existing_registry = {key: item for key, item in existing_by_id.items() if item.get("registryMember")}
-    if incoming_registry != existing_registry:
+    incoming_lessons = {item.get("id"): item for item in items
+                        if isinstance(item, dict) and isinstance(item.get("id"), str)
+                        and item.get("registryStudents")}
+    existing_lessons = {key: item for key, item in existing_by_id.items() if item.get("registryStudents")}
+    if incoming_registry != existing_registry or incoming_lessons != existing_lessons:
         return False
     class_kinds = ("一對一", "一對二", "團體課", "彈性團班")
     ids = set()
@@ -343,7 +350,7 @@ BOOKING_KINDS = {"場租", "一對一", "一對二", "團體課", "彈性團班"
 def booking_snapshots(items):
     keys = ("id", "kind", "date", "court", "start", "end", "member", "students", "coach",
             "payment", "planId", "pairRepresentative", "cost", "refundedPoints", "cancelledAt", "cancellationReason",
-            "groupAbsences", "flexEnrollments", "charged", "registryMember", "registryTicket", "registryName")
+            "groupAbsences", "flexEnrollments", "charged", "registryMember", "registryTicket", "registryName", "registryStudents")
     return {item["id"]: {key: item[key] for key in keys if key in item}
             for item in items if item.get("kind") in BOOKING_KINDS}
 
@@ -402,6 +409,24 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/member-files" and os.environ.get("UNIGO_MEMBER_UPLOAD_DIR"):
+            return self.response(200, (ROOT / "migration_upload.html").read_bytes(), "text/html")
+        import_enabled = bool(os.environ.get("UNIGO_MEMBER_IMPORT_DB"))
+        if path == "/desk/member-import.sql" and import_enabled:
+            script = Path(os.environ["UNIGO_MEMBER_IMPORT_DB"]).with_name("member-import.sql")
+            if script.is_file():
+                return self.response(200, script.read_bytes(), "text/plain")
+            return self.send_error(404)
+        if path == "/api/desk/imported-members" and import_enabled:
+            snapshot = Path(os.environ["UNIGO_MEMBER_IMPORT_DB"]).with_name("desk-migration.json")
+            if snapshot.is_file():
+                return self.response(200, snapshot.read_bytes(), "application/json")
+            return self.reply(404, {"error": "目前沒有櫃檯移轉資料。"})
+        if path in ("/member-import-test", "/desk/imported-members") and import_enabled:
+            page = (ROOT / "member_import.html").read_text()
+            if path == "/desk/imported-members":
+                page = page.replace("<main>", '<main data-lookup-only>')
+            return self.response(200, page.encode(), "text/html")
         if path == "/import-preview":
             preview = os.environ.get("UNIGO_IMPORT_PREVIEW")
             if not preview or not Path(preview).is_file():
@@ -410,6 +435,8 @@ class Handler(BaseHTTPRequestHandler):
         downloads = {
             "/downloads/unigo-moonshot.zip": "UNIGO_DOWNLOAD_ARCHIVE",
             "/downloads/unigo-vercel.zip": "UNIGO_VERCEL_ARCHIVE",
+            "/downloads/unigo-flex-monthly.zip": "UNIGO_FLEX_MONTHLY_ARCHIVE",
+            "/downloads/unigo-desk-login.zip": "UNIGO_DESK_LOGIN_ARCHIVE",
         }
         if path in downloads:
             archive = os.environ.get(downloads[path])
@@ -430,19 +457,64 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"version": version, "state": json.loads(data)})
         if path in ASSETS:
             file, content_type = ASSETS[path]
-            return self.response(200, (ROOT / file).read_bytes(), content_type)
+            body = (ROOT / file).read_bytes()
+            if file == "index.html" and import_enabled:
+                link = '<div class="panel" id="desk-import-lookup"><a href="/desk/imported-members">查詢匯入的會員與票券</a></div>'
+                body = body.replace(b"<!-- desk-import-lookup -->", link.encode())
+            return self.response(200, body, content_type)
         self.send_error(404)
 
+    def upload_migration_file(self, folder, filename):
+        try:
+            size = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            size = 0
+        if not 0 < size <= 20_000_000:
+            return self.reply(413, {"error": "請選擇 20 MB 以下的 Excel 檔案。"})
+        if self.headers.get_content_type() != "application/octet-stream":
+            return self.reply(415, {"error": "請從會員名單上傳頁選擇檔案。"})
+        content = self.rfile.read(size)
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                archive.getinfo("xl/workbook.xml")
+        except (KeyError, zipfile.BadZipFile):
+            return self.reply(400, {"error": "請選擇有效的 .xlsx 檔案。"})
+        destination = Path(folder) / filename
+        with NamedTemporaryFile(dir=folder) as pending:
+            pending.write(content)
+            pending.flush()
+            try:
+                os.link(pending.name, destination)
+            except FileExistsError:
+                return self.reply(409, {"error": "已收到這個來源的檔案。"})
+        return self.reply(201, {"saved": True})
+
     def do_POST(self):
+        upload_folder = os.environ.get("UNIGO_MEMBER_UPLOAD_DIR")
+        upload_names = {"/member-files/ichef": "ichef.xlsx", "/member-files/kkl": "kkl.xlsx"}
+        if upload_folder and self.path in upload_names:
+            return self.upload_migration_file(upload_folder, upload_names[self.path])
+        import_path = self.path == "/api/member-import-test"
+        import_db = os.environ.get("UNIGO_MEMBER_IMPORT_DB")
+        if import_path and not import_db:
+            return self.reply(404, {"error": "此環境未開放會員匯入測試。"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if self.headers.get_content_type() != "application/json" or not 0 < length <= 500000:
+            if self.headers.get_content_type() != "application/json" or not 0 < length <= (2_700_000 if import_path else 500_000):
                 raise ValueError
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
                 raise ValueError
         except (ValueError, RecursionError):
             return self.reply(400, {"error": "無法讀取試用資料。"})
+        if import_path:
+            from member_import import import_request
+
+            try:
+                result = import_request(import_db, body, datetime.now(TAIPEI).isoformat(timespec="seconds"))
+            except ValueError as error:
+                return self.reply(400, {"error": str(error)})
+            return self.reply(200, result)
         with booking_store(self.server.database, getattr(self.server, "database_url", None), write=True) as store:
             db, table, placeholder, lock = store
             version, data = db.execute(f"select version, data from {table} where id=1{lock}").fetchone()

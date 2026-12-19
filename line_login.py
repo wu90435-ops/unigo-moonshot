@@ -141,9 +141,13 @@ def member_history(db, source_id):
         cross join lateral jsonb_array_elements(coalesce(
             nullif(s.data::jsonb -> collection.kind, 'null'::jsonb), '[]'::jsonb
         )) with ordinality as entry(value, position)
-        where s.id=1 and entry.value ->> 'registryMember' = %s
+        where s.id=1 and (entry.value ->> 'registryMember' = %s or
+            (collection.kind='items' and exists (
+                select 1 from jsonb_array_elements(coalesce(entry.value -> 'registryStudents', '[]'::jsonb)) student
+                where student ->> 'sourceId' = %s
+            )))
         order by collection.kind, entry.position desc
-    """, (source_id,))
+    """, (source_id, source_id))
     for kind, record in records:
         (bookings if kind == "items" else orders).append(record)
     return bookings, orders

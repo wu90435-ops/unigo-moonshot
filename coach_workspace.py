@@ -5,6 +5,7 @@ import os
 import re
 from datetime import date, datetime
 from urllib.parse import urlsplit
+from uuid import UUID, uuid4
 
 from flask import redirect, render_template_string, request
 from markupsafe import Markup
@@ -36,23 +37,87 @@ def update_coach_schedule(state, coach, values, now):
             return "請輸入有效的日期和可上課時段。"
         state.setdefault("availability", {})[f"{coach}/{day}"] = [start, end]
         return None
-    if values.get("action") != "court" or values.get("court") not in tuple(map(str, range(len(COURTS)))):
+    action = values.get("action")
+    if action not in ("court", "reschedule", "create") or values.get("court") not in map(str, range(len(COURTS))):
         return "請選擇有效的場地。"
-    items = state.get("items", [])
-    booking = next((item for item in items if item.get("id") == values.get("id")
-                    and item.get("coach") == coach and item.get("kind") in LESSONS), None)
-    if not booking or booking.get("cancelledAt"):
-        return "這堂課目前無法更換場地。"
-    if f'{booking["date"]}T{clock(booking["start"])}' <= now.strftime("%Y-%m-%dT%H:%M"):
-        return "已開始的課程無法更換場地。"
+    items = state["items"]
+    booking = next((item for item in items if item.get("id") == values.get("id")), None)
+    if action == "create":
+        kind = values.get("kind")
+        if kind not in LESSONS:
+            return "請選擇課程類型。"
+        try:
+            identifier = str(UUID(values.get("id", "")))
+        except ValueError:
+            return "請重新整理後再預約。"
+        if booking:
+            return None if booking.get("coach") == coach else "預約編號已使用。"
+        students = values.get("registry_students", [])
+        count = len(students)
+        if ((kind == "一對一" and count != 1) or (kind == "一對二" and count != 2)
+                or (kind == "團體課" and count < 1) or (kind == "彈性團班" and count)):
+            return "請依課程類型填寫學員手機。"
+        duration = 2 if values.get("duration") == "2" else 1
+    else:
+        if (not booking or booking.get("coach") != coach or booking.get("kind") not in LESSONS
+                or booking.get("cancelledAt") or booking.get("charged")):
+            return "這堂課目前無法更動。"
+        if f'{booking["date"]}T{clock(booking["start"])}' <= now.strftime("%Y-%m-%dT%H:%M"):
+            return "已開始的課程無法更動。"
+        duration = booking["end"] - booking["start"]
+
+    day, start_text = values.get("date", ""), values.get("start", "")
+    if action == "court":
+        day, start_text = booking["date"], clock(booking["start"])
+    try:
+        valid_date = date.fromisoformat(day).isoformat() == day
+    except ValueError:
+        valid_date = False
+    if (not valid_date or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):(?:00|30)", start_text)
+            or f"{day}T{start_text}" <= now.strftime("%Y-%m-%dT%H:%M")):
+        return "請選擇尚未開始的日期與時段。"
+    hours, minutes = map(int, start_text.split(":"))
+    start = hours + minutes / 60
+    end = start + duration
+    window = state.get("availability", {}).get(f"{coach}/{day}")
+    if action == "reschedule" and booking.get("flexEnrollments") and (
+        day != booking["date"] or start != booking["start"]
+    ):
+        return "這堂彈性團班已有學員預約，請先由櫃檯確認學員安排。"
+    if end > 24 or (window and (start_text < window[0] or clock(end) > window[1])):
+        return "所選時段超出教練設定的可上課時間。"
     court = int(values["court"])
     if any(item is not booking and not item.get("cancelledAt")
            and item.get("kind") != "暫停自助預約"
-           and item.get("court") == court and item.get("date") == booking["date"]
-           and item["start"] < booking["end"] and booking["start"] < item["end"] for item in items):
-        return "這個場地已有排程，請選其他場地。"
-    booking["court"] = court
+           and (item.get("court") == court or item.get("coach") == coach)
+           and item.get("date") == day and item["start"] < end and start < item["end"] for item in items):
+        return "這個場地或教練已有排程，請選其他時段。"
+    if action == "create":
+        booking = dict(id=identifier, kind=kind, coach=coach, students=[], registryStudents=students)
+        if kind == "彈性團班":
+            booking.update(capacity=4, flexEnrollments=[])
+        items.append(booking)
+    booking.update(date=day, start=start, end=end, court=court)
     return None
+
+
+def resolve_students(db, phones):
+    numbers = [number.strip() for number in re.split(r"[,，\s]+", phones.strip()) if number.strip()]
+    if not numbers:
+        return []
+    if len(numbers) > 20 or len(set(numbers)) != len(numbers):
+        return None
+    students = []
+    for number in numbers:
+        rows = db.execute("""
+            select source_id, record ->> 'name' from unigo_members.imported_members
+            where phone_raw=%s and coalesce(record ->> 'name', '') <> ''
+            limit 2
+        """, (number,)).fetchall()
+        if len(rows) != 1:
+            return None
+        students.append({"sourceId": rows[0][0], "name": rows[0][1]})
+    return students
 
 
 PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
@@ -69,32 +134,18 @@ PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 @media(max-width:850px){.staff-grid{grid-template-columns:minmax(0,1fr)}}
 </style><main>{{ body }}</main></html>"""
 
-STAFF = """
-<h1>工作台</h1>
-<nav class="staff-nav" aria-label="工作台">
-{% if coach %}<a href="#coach">課表</a>{% endif %}
-{% if desk %}<a href="#desk">櫃檯</a>{% endif %}
-<button id="staff-logout" type="button">登出</button><span id="logout-status" role="status"></span>
-</nav>
-<div class="{{ 'staff-grid' if coach and desk else '' }}">
-{% if coach %}<section id="coach" class="panel"><h2>教練課表</h2>
-<iframe style="width:100%;min-height:70vh;border:0" title="教練課表" src="/coach"></iframe></section>{% endif %}
-{% if desk %}<section id="desk" class="panel"><h2>櫃檯</h2>
-<iframe style="width:100%;min-height:70vh;border:0" title="櫃檯操作" src="/#desk-member-lookup"></iframe>
-<p><a href="/">開啟完整櫃檯畫面</a></p></section>{% endif %}
-</div>
-<script>
-document.querySelector('#staff-logout').addEventListener('click', async () => {
-  try {
-    const result = await fetch('/desk/session', {method:'DELETE'});
-    if (result.ok) { location.replace('/desk/lookup'); return; }
-  } catch {}
-  document.querySelector('#logout-status').textContent='登出未完成，請再試一次。';
-});
-</script>"""
-
 COACH = """
 <h1>{{ name }}</h1>
+<p><button id="coach-logout" type="button">登出</button>{% if desk %} · <a href="/">返回櫃檯</a>{% endif %} <span id="coach-logout-status" role="status"></span></p>
+<script>
+document.querySelector('#coach-logout').addEventListener('click', async () => {
+  try {
+    const response = await fetch('/desk/session', {method:'DELETE'});
+    if (response.ok) { location.replace('/desk/lookup'); return; }
+  } catch {}
+  document.querySelector('#coach-logout-status').textContent='登出未完成，請再試一次。';
+});
+</script>
 {% if desk %}<nav class="coach-picker" aria-label="選擇教練">
 {% for coach_name in coaches %}<a href="/coach?coach={{ loop.index0 }}"
 {% if loop.index0 == coach %}aria-current="page"{% endif %}>{{ coach_name }}</a>{% endfor %}
@@ -108,17 +159,30 @@ COACH = """
 <button class="primary">儲存時段</button></form>
 {% for day, window in availability %}<p>{{ day }}　{{ window[0] }}–{{ window[1] }}</p>{% endfor %}
 </section>
-<section class="panel coach-lessons"><h2>我的課表</h2>
+<section class="panel"><h2>新增課程</h2>
+<form method="post"><input type="hidden" name="action" value="create"><input type="hidden" name="id" value="{{ new_id }}">
+<label>課程<select name="kind">{% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}</select></label>
+<label>場地<select name="court">{% for court in courts %}<option value="{{ loop.index0 }}">{{ court }}</option>{% endfor %}</select></label>
+<label>日期<input type="date" name="date" min="{{ today }}" required></label>
+<label>開始<input type="time" name="start" step="1800" required></label>
+<label>課程長度<select name="duration"><option value="1">1 小時</option><option value="2">2 小時</option></select></label>
+<label>學員手機<input name="phones" maxlength="350" placeholder="多人請用逗號分隔"></label>
+<p>一對一填 1 位、一對二填 2 位、團體課至少 1 位。彈性團班先開課，學員欄留空。</p>
+<button class="primary">新增課程</button></form></section>
+<section class="panel coach-lessons"><h2>課表</h2>
 {% for lesson in lessons %}
 <article class="panel"><strong>{{ lesson.date }}　{{ lesson.kind }}</strong>
 <p>{{ clock(lesson.start) }}–{{ clock(lesson.end) }}　{{ courts[lesson.court] if lesson.court in range(courts|length) else '' }}
 {% if lesson.cancelledAt %}　已取消{% endif %}</p>
-{% if not lesson.cancelledAt and lesson.date ~ 'T' ~ clock(lesson.start) > now %}
-<form method="post"><input type="hidden" name="action" value="court">
+{% if lesson.registryStudents %}<p>學員：{{ lesson.registryStudents | map(attribute='name') | join('、') }}</p>{% endif %}
+{% if not lesson.cancelledAt and not lesson.charged and lesson.date ~ 'T' ~ clock(lesson.start) > now %}
+<form method="post"><input type="hidden" name="action" value="reschedule">
 <input type="hidden" name="id" value="{{ lesson.id }}">
+<label>日期<input type="date" name="date" min="{{ today }}" value="{{ lesson.date }}" required></label>
+<label>開始<input type="time" name="start" step="1800" value="{{ clock(lesson.start) }}" required></label>
 <label>場地<select name="court">{% for court in courts %}<option value="{{ loop.index0 }}"
 {% if lesson.court == loop.index0 %}selected{% endif %}>{{ court }}</option>{% endfor %}</select></label>
-<button>更新場地</button></form>{% endif %}</article>
+<button>儲存改期</button></form>{% endif %}</article>
 {% else %}<p>目前沒有課程。</p>{% endfor %}
 </section>"""
 
@@ -136,8 +200,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
             if max(desk_status, coach_status) >= 500:
                 return "暫時無法確認工作台權限。", 503
             return redirect("/desk/lookup")
-        body = render_template_string(STAFF, coach=can_open_desk or coach is not None, desk=can_open_desk)
-        return render_template_string(PAGE, title="工作台", body=Markup(body))
+        return redirect("/" if can_open_desk else "/coach")
 
     @app.route("/coach", methods=["GET", "POST"])
     def coach_workspace():
@@ -175,7 +238,15 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
                 state = json.loads(data)
                 if write:
                     previous = booking_snapshots(state["items"])
-                    error = update_coach_schedule(state, coach, request.form, now)
+                    values = request.form.to_dict()
+                    if values.get("action") == "create":
+                        students = resolve_students(db, values.get("phones", ""))
+                        if students is None:
+                            error = "有學員手機重複、找不到會員或對應多筆資料，請確認後再排課。"
+                        else:
+                            values["registry_students"] = students
+                    if not error:
+                        error = update_coach_schedule(state, coach, values, now)
                     if not error:
                         append_booking_history(state, previous)
                         db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
@@ -194,7 +265,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
         body = render_template_string(COACH, name=COACHES[coach], notice=error or notice, clock=clock,
                                       today=now.date().isoformat(), now=now.strftime("%Y-%m-%dT%H:%M"),
                                       courts=COURTS, lessons=lessons, availability=availability,
-                                      desk=can_open_desk, coach=coach, coaches=COACHES)
+                                      desk=can_open_desk, coach=coach, coaches=COACHES,
+                                      kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4())
         return render_template_string(PAGE, title="教練課表", body=Markup(body)), (
             400 if error else 200
         )
