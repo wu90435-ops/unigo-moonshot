@@ -2,6 +2,7 @@
 
 import json
 import os
+from hashlib import sha256
 from html import escape
 import re
 from secrets import compare_digest, randbelow, token_urlsafe
@@ -16,6 +17,10 @@ line_login = Blueprint("line_login", __name__)
 CALLBACK = "https://unigo-moonshot.vercel.app/member/line/callback"
 FLOW_COOKIE = "__Host-unigo-line-flow"
 MEMBER_COOKIE = "__Host-unigo-line-member"
+STAFF_FLOW_COOKIE = "__Host-unigo-staff-line-flow"
+DESK_COOKIE = "__Host-unigo-desk"
+STAFF_TOKEN_PREFIX = "line:"
+
 
 
 def call_line(path, values):
@@ -28,13 +33,15 @@ def call_line(path, values):
         return json.load(response)
 
 
-def message(text, status=200):
+def message(text, status=200, *, staff=False):
+    back = ('<p><a href="/desk/lookup">返回工作台登入</a></p>' if staff else
+            '<p><a href="/member/line">返回 LINE 登入</a></p>')
     return Response(
         '<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         '<title>UNIGO 會員 LINE 登入</title><link rel="stylesheet" href="/style.css">'
-        '<main><h1>UNIGO X MOONSHOT</h1><p>' + text + '</p>'
-        '<p><a href="/member/line">返回 LINE 登入</a></p></main></html>',
+        '<main><h1>UNIGO X MOONSHOT</h1><p>' + text + '</p>' +
+        back + '</main></html>',
         status=status, mimetype="text/html",
         headers={"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
     )
@@ -269,18 +276,75 @@ def bind_member(source_id, code):
         return {"error": "暫時無法綁定，請重新確認會員資料。"}, 503
 
 
+def staff_token_hash(token):
+    return sha256(token.encode("utf-8")).hexdigest()
+
+
+def staff_line_permissions(token):
+    try:
+        with member_database() as db:
+            row = db.execute("""
+                select a.desk, a.coach_id
+                from unigo_members.staff_line_sessions s
+                join unigo_members.staff_line_access a using (channel_id, line_subject)
+                where s.token_hash=%s and s.expires_at>now()
+            """, (staff_token_hash(token),)).fetchone()
+    except DatabaseError:
+        return 503, None
+    return (200, row) if row else (401, None)
+
+
+def revoke_staff_line_session(token):
+    with member_database() as db:
+        db.execute("delete from unigo_members.staff_line_sessions where token_hash=%s",
+                   (staff_token_hash(token),))
+
+
+def new_staff_session(channel, subject):
+    if not re.fullmatch(r"U[0-9a-fA-F]{32}", subject):
+        raise ValueError("Invalid LINE user identifier")
+    token = STAFF_TOKEN_PREFIX + token_urlsafe(32)
+    with member_database() as db:
+        db.execute("delete from unigo_members.staff_line_sessions where expires_at<=now()")
+        created = db.execute("""
+            insert into unigo_members.staff_line_sessions (token_hash, channel_id, line_subject, expires_at)
+            select %s, channel_id, line_subject, now()+interval '8 hours'
+            from unigo_members.staff_line_access
+            where channel_id=%s and line_subject=%s
+            returning token_hash
+        """, (staff_token_hash(token), channel, subject)).fetchone()
+    if not created:
+        return message(
+            '這個 LINE 帳號尚未開通後台權限。請向管理員出示以下資料。<br>'
+            f'頻道 ID <code>{escape(channel)}</code><br>LINE 識別碼 <code>{escape(subject)}</code>',
+            403, staff=True,
+        )
+    response = redirect("/staff")
+    response.set_cookie(DESK_COOKIE, token, max_age=28800, secure=True, httponly=True, samesite="Lax", path="/")
+    return response
+
+
+@line_login.get("/staff/line/start")
+def start_staff_line():
+    return start_line_flow(STAFF_FLOW_COOKIE)
+
+
 @line_login.get("/member/line/start")
 def start():
+    return start_line_flow(FLOW_COOKIE)
+
+
+def start_line_flow(flow_cookie):
     channel = os.environ.get("LINE_CHANNEL_ID", "")
     if not channel.isdecimal() or not os.environ.get("LINE_CHANNEL_SECRET"):
-        return message("LINE 登入尚未完成設定。", 503)
+        return message("LINE 登入尚未完成設定。", 503, staff=flow_cookie == STAFF_FLOW_COOKIE)
     state, nonce = token_urlsafe(32), token_urlsafe(32)
     url = "https://access.line.me/oauth2/v2.1/authorize?" + urlencode({
         "response_type": "code", "client_id": channel, "redirect_uri": CALLBACK,
         "state": state, "nonce": nonce, "scope": "openid profile",
     })
     response = redirect(url)
-    response.set_cookie(FLOW_COOKIE, f"{state}.{nonce}", max_age=600,
+    response.set_cookie(flow_cookie, f"{state}.{nonce}", max_age=600,
                         secure=True, httponly=True, samesite="Lax", path="/")
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -288,18 +352,22 @@ def start():
 
 @line_login.get("/member/line/callback")
 def callback():
-    state, _, nonce = request.cookies.get(FLOW_COOKIE, "").partition(".")
     returned_state = request.args.get("state", "")
+    staff_state, _, staff_nonce = request.cookies.get(STAFF_FLOW_COOKIE, "").partition(".")
+    staff = bool(staff_state and staff_nonce and returned_state.isascii()
+                 and compare_digest(staff_state, returned_state))
+    flow_cookie = STAFF_FLOW_COOKIE if staff else FLOW_COOKIE
+    state, _, nonce = request.cookies.get(flow_cookie, "").partition(".")
     code = request.args.get("code", "")
     channel = os.environ.get("LINE_CHANNEL_ID", "")
     secret = os.environ.get("LINE_CHANNEL_SECRET")
     if (not state or not nonce or not returned_state.isascii()
             or not compare_digest(state, returned_state)):
-        response = message("登入連線已過期，請重新開始。", 400)
+        response = message("登入連線已過期，請重新開始。", 400, staff=staff)
     elif request.args.get("error") or not code:
-        response = message("LINE 登入未完成，可以返回重試。", 400)
+        response = message("LINE 登入未完成，可以返回重試。", 400, staff=staff)
     elif not channel.isdecimal() or not secret:
-        response = message("LINE 登入尚未完成設定。", 503)
+        response = message("LINE 登入尚未完成設定。", 503, staff=staff)
     else:
         try:
             authorization = call_line("/oauth2/v2.1/token", {
@@ -311,8 +379,11 @@ def callback():
             })
             if claims.get("aud") != channel or claims.get("nonce") != nonce or not claims.get("sub"):
                 raise ValueError("LINE identity verification failed")
-            response = new_member_session(channel, claims["sub"])
+            if staff:
+                response = new_staff_session(channel, claims["sub"])
+            else:
+                response = new_member_session(channel, claims["sub"])
         except (OSError, TimeoutError, ValueError, KeyError, TypeError, DatabaseError):
-            response = message("暫時無法驗證 LINE 登入，請重新開始。", 502)
-    response.delete_cookie(FLOW_COOKIE, secure=True, httponly=True, samesite="Lax", path="/")
+            response = message("暫時無法驗證 LINE 登入，請重新開始。", 502, staff=staff)
+    response.delete_cookie(flow_cookie, secure=True, httponly=True, samesite="Lax", path="/")
     return response

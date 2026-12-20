@@ -14,7 +14,10 @@ from psycopg import Error as DatabaseError
 from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
 from member_booking import apply_member_booking, extend_ticket_expiry
 from coach_workspace import COACHES, register_staff_workspace
-from line_login import bind_member, line_login, member_database
+from line_login import (
+    DESK_COOKIE, STAFF_TOKEN_PREFIX, bind_member, line_login, member_database,
+    revoke_staff_line_session, staff_line_permissions,
+)
 
 app = Flask(__name__, static_folder=None)
 app.register_blueprint(line_login)
@@ -38,9 +41,6 @@ class VercelBookingHandler(Handler):
         return self.reply(status, {"error": "查無功能。"})
 
 
-DESK_COOKIE = "__Host-unigo-desk"
-
-
 def supabase_post(path, data, token=None):
     project = os.environ.get("SUPABASE_URL", "").rstrip("/")
     key = os.environ.get("SUPABASE_PUBLISHABLE_KEY", "")
@@ -60,16 +60,49 @@ def supabase_post(path, data, token=None):
         return 503, None
 
 
+def staff_line_only():
+    return os.environ.get("STAFF_LINE_ONLY") == "1"
+
+
 def desk_search(token, query):
     if not token:
         return 401, None
-    return supabase_post("/rest/v1/rpc/unigo_desk_find_members", {"search_text": query}, token)
+    if not token.startswith(STAFF_TOKEN_PREFIX):
+        if staff_line_only():
+            return 401, None
+        return supabase_post("/rest/v1/rpc/unigo_desk_find_members", {"search_text": query}, token)
+    status, permissions = staff_line_permissions(token)
+    if status != 200:
+        return status, None
+    if not permissions[0]:
+        return 403, None
+    query = query.strip().lower()
+    if not 2 <= len(query) <= 80:
+        return 200, []
+    try:
+        with member_database() as db:
+            rows = db.execute("""
+                select record from unigo_members.imported_members
+                where strpos(lower(phone_raw), %s)>0
+                   or strpos(lower(record ->> 'name'), %s)>0
+                   or strpos(lower(record ->> 'nickname'), %s)>0
+                order by record ->> 'name', source_id limit 25
+            """, (query, query, query)).fetchall()
+    except DatabaseError:
+        return 503, None
+    return 200, [record for (record,) in rows]
 
 
 def coach_access(token):
     if not token:
         return 401, None
-    status, coach = supabase_post("/rest/v1/rpc/unigo_current_coach", {}, token)
+    if token.startswith(STAFF_TOKEN_PREFIX):
+        status, permissions = staff_line_permissions(token)
+        coach = permissions[1] if permissions else None
+    else:
+        if staff_line_only():
+            return 401, None
+        status, coach = supabase_post("/rest/v1/rpc/unigo_current_coach", {}, token)
     return status, coach if status == 200 and type(coach) is int and 0 <= coach < len(COACHES) else None
 
 
@@ -99,11 +132,18 @@ def home():
 
 @app.get("/desk/lookup")
 def desk_lookup():
-    return Response((ROOT / "desk_lookup.html").read_bytes(), mimetype="text/html")
+    html = (ROOT / "desk_lookup.html").read_text(encoding="utf-8")
+    if staff_line_only():
+        start = html.index("<!-- EMAIL_LOGIN_START -->")
+        end = html.index("<!-- EMAIL_LOGIN_END -->")
+        html = html[:start] + html[end:]
+    return Response(html, mimetype="text/html")
 
 
 @app.post("/desk/session")
 def desk_login():
+    if staff_line_only():
+        return {"error": "請使用 LINE 登入後台。"}, 403
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return {"error": "請輸入 Email 和密碼。"}, 400
@@ -132,6 +172,12 @@ def desk_login():
 
 @app.delete("/desk/session")
 def desk_logout():
+    token = request.cookies.get(DESK_COOKIE, "")
+    if token.startswith(STAFF_TOKEN_PREFIX):
+        try:
+            revoke_staff_line_session(token)
+        except DatabaseError:
+            return {"error": "暫時無法登出，請再試一次。"}, 503
     response = Response(status=204)
     response.delete_cookie(DESK_COOKIE, secure=True, httponly=True, samesite="Strict", path="/")
     return response

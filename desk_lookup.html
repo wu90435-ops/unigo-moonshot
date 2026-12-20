@@ -6,13 +6,16 @@
 <link rel="stylesheet" href="/style.css">
 <main>
   <h1>UNIGO 工作台登入</h1>
-  <form class="panel">
+  <section class="panel"><p><a class="primary" href="/staff/line/start">使用 LINE 登入後台</a></p></section>
+  <!-- EMAIL_LOGIN_START -->
+  <details class="panel"><summary>使用 Email 登入</summary>
+  <form>
     <label>Email<input name="email" type="email" autocomplete="username" required></label>
     <label>密碼<input name="password" type="password" autocomplete="current-password" required></label>
     <button class="primary" type="submit">登入</button>
   </form>
   <p id="status" role="status"></p>
-</main>
+  </details>
 <script>
 const form=document.querySelector('form');
 const status=document.querySelector('#status');
@@ -40,4 +43,6 @@ form.addEventListener('submit',async event=>{
   }
 });
 </script>
+  <!-- EMAIL_LOGIN_END -->
+</main>
 </html>
