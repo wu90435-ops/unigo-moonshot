@@ -1,7 +1,7 @@
 import json
 import os
 from copy import deepcopy
-from datetime import datetime
+from datetime import date, datetime
 from email.message import Message
 from types import SimpleNamespace
 
@@ -12,9 +12,9 @@ from flask import Flask, Response, redirect, request
 from psycopg import Error as DatabaseError
 
 from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
-from member_booking import apply_member_booking
+from member_booking import apply_member_booking, extend_ticket_expiry
 from coach_workspace import COACHES, register_staff_workspace
-from line_login import bind_member, line_login
+from line_login import bind_member, line_login, member_database
 
 app = Flask(__name__, static_folder=None)
 app.register_blueprint(line_login)
@@ -158,6 +158,48 @@ def desk_line_binding():
     if not isinstance(body, dict) or any(not isinstance(body.get(key), str) for key in ("phone", "code")):
         return {"error": "請選擇會員並輸入綁定碼。"}, 400
     return bind_member("legacy:" + body["phone"], body["code"].strip())
+
+
+@app.post("/desk/ticket-expiry")
+def desk_ticket_expiry():
+    status, _ = desk_search(request.cookies.get(DESK_COOKIE), "")
+    if status != 200:
+        return {"error": "請先登入櫃檯。"}, 503 if status >= 500 else 401
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return {"error": "請選擇要展延的票券。"}, 400
+    phone, index, expected = body.get("phone"), body.get("index"), body.get("ticket")
+    new_date, reason = body.get("expiry"), body.get("reason", "")
+    if (not isinstance(phone, str) or not 0 < len(phone) <= 80 or type(index) is not int
+            or not isinstance(expected, dict) or not isinstance(new_date, str)
+            or not isinstance(reason, str) or len(reason) > 120):
+        return {"error": "請確認票券、到期日和展延備註。"}, 400
+    try:
+        expiry = date.fromisoformat(new_date)
+        if expiry.isoformat() != new_date:
+            raise ValueError
+    except ValueError:
+        return {"error": "請輸入有效的到期日。"}, 400
+
+    source_id = "legacy:" + phone
+    try:
+        with member_database() as db:
+            row = db.execute("""
+                select record from unigo_members.imported_members where source_id=%s for update
+            """, (source_id,)).fetchone()
+            if not row:
+                return {"error": "找不到這位會員。"}, 404
+            member = row[0]
+            status, error = extend_ticket_expiry(member, index, expected, expiry, reason.strip(), datetime.now(TAIPEI))
+            if error:
+                return {"error": error}, status
+            db.execute("""
+                update unigo_members.imported_members set record=%s::jsonb where source_id=%s
+            """, (json.dumps(member, ensure_ascii=False), source_id))
+        return {"ticket": member["tickets"][index]}
+    except DatabaseError:
+        app.logger.exception("UNIGO ticket expiry update failed")
+        return {"error": "暫時無法確認是否已儲存，請重新查詢票券。"}, 503
 
 
 @app.post("/desk/member-booking")

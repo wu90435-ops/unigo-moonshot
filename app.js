@@ -1499,6 +1499,45 @@ get('member-lookup-detail').addEventListener('input',event=>{
   }
   deskRentalDrafts.set(member,{...Object.fromEntries(new FormData(form))});
 });
+async function submitTicketExpiry(form) {
+  const phone=form.dataset.ticketExpiryPhone;
+  const index=Number(form.dataset.ticketExpiryIndex);
+  const lookup=registrySearch;
+  const record=lookup.records.find(member=>member.phone===phone);
+  const ticket=record?.tickets[index];
+  if(!ticket) return;
+  const button=form.querySelector('button');
+  const status=form.querySelector('[role="status"]');
+  if(button.disabled) return;
+  button.disabled=true;
+  try {
+    const response=await fetch('/desk/ticket-expiry',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({phone,index,ticket,expiry:form.elements.expiry.value,reason:form.elements.reason.value})
+    });
+    if(response.status===401) return location.replace('/desk/lookup');
+    const result=await response.json();
+    if(response.status===409) {
+      if(registrySearch===lookup&&staffPage==='member-lookup') {
+        registrySearch.query='';
+        renderMemberLookup();
+        announce(result.error);
+      }
+      return;
+    }
+    if(!response.ok) {
+      status.textContent=result.error;
+      return;
+    }
+    record.tickets[index]=result.ticket;
+    if(staffPage==='member-lookup'&&registrySearch===lookup) renderMemberLookup();
+    announce('已展延至 '+result.ticket.expiry+'。');
+  } catch {
+    status.textContent='暫時無法確認是否已儲存，請重新查詢票券。';
+  } finally {
+    button.disabled=false;
+  }
+}
 get('member-lookup-detail').addEventListener('submit',async event=>{
   const form=event.target;
   if(!form.matches('[data-desk-rental-member]')) return;
@@ -1603,15 +1642,26 @@ function renderRegistryMatches(query,list,detail) {
     points.textContent='儲值點數 '+selected.points+' 點（效期待確認）';
     balances.append(points);
   }
-  for(const ticket of selected.tickets) {
+  for(const [index,ticket] of selected.tickets.entries()) {
     const card=document.createElement('div');
     card.className='row';
     const name=document.createElement('strong');
     const balance=document.createElement('p');
     name.textContent=ticket.ticket;
-    balance.textContent='剩餘 '+(ticket.remaining||'未填')+'／'+(ticket.total||'未填')+
+    balance.textContent='剩餘 '+(ticket.remaining===0?'0':ticket.remaining||'未填')+'／'+(ticket.total===0?'0':ticket.total||'未填')+
       ' · 到期日 '+(ticket.expiry||'未填');
-    card.append(name,balance);
+    const details=document.createElement('details');
+    const summary=document.createElement('summary');
+    summary.textContent='展延到期日';
+    const form=document.createElement('form');
+    form.dataset.ticketExpiryIndex=index;
+    form.dataset.ticketExpiryPhone=selected.phone;
+    form.innerHTML='<label>新到期日<input type="date" name="expiry" required></label>'+
+      '<label>展延備註（選填）<input name="reason" maxlength="120"></label>'+
+      '<button type="submit">儲存展延</button><p class="wide" role="status"></p>';
+    form.elements.expiry.min=taipei(new Date());
+    details.append(summary,form);
+    card.append(name,balance,details);
     balances.append(card);
   }
   if(!selected.tickets.length&&(selected.points===''||selected.points==null)) {
@@ -1706,6 +1756,11 @@ async function submitRegistryBooking(body) {
 }
 get('member-lookup-detail').addEventListener('submit',async event=>{
   const form=event.target;
+  if(form.dataset.ticketExpiryPhone) {
+    event.preventDefault();
+    if(role()==='desk') await submitTicketExpiry(form);
+    return;
+  }
   const bindingPhone=form.dataset.lineBindingPhone;
   if(bindingPhone) {
     event.preventDefault();

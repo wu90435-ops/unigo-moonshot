@@ -11,10 +11,40 @@ def ticket_days(ticket):
     label = str(ticket.get("ticket", "")).strip()
     if not re.fullmatch(r"(?:20|40|60|100)\s*小時\s*/\s*一年(?:半)?", label):
         return None
-    try:
-        return date(*(int(part) for part in re.split(r"[-/]", ticket["expiry"])))
-    except (KeyError, TypeError, ValueError):
+    return ticket_expiry(ticket.get("expiry"))
+
+
+def ticket_expiry(value):
+    if not isinstance(value, str):
         return None
+    try:
+        return date(*(int(part) for part in re.split(r"[-/]", value.strip())))
+    except (TypeError, ValueError):
+        return None
+
+
+def extend_ticket_expiry(member, index, expected, expiry, reason, now):
+    tickets = member.get("tickets") or []
+    if not 0 <= index < len(tickets):
+        return 404, "找不到這張票券。"
+    ticket = tickets[index]
+    if ticket != expected:
+        return 409, "票券資料已有變更，請重新確認後再儲存。"
+    current = ticket_expiry(ticket.get("expiry"))
+    if ticket.get("expiry") and not current:
+        return 409, "原到期日格式需要核對，請先確認票券資料。"
+    if expiry < now.date() or (current and expiry <= current):
+        return 400, "新到期日須為今天或之後，並晚於原到期日。"
+    member.setdefault("ticket_expiry_history", []).append({
+        "ticket_index": index,
+        "ticket": ticket.get("ticket"),
+        "previous_expiry": ticket.get("expiry"),
+        "new_expiry": expiry.isoformat(),
+        "reason": reason,
+        "changed_at": now.isoformat(timespec="seconds"),
+    })
+    ticket["expiry"] = expiry.isoformat()
+    return 200, None
 
 
 def apply_member_booking(state, member, source_id, body, now):
