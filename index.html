@@ -9,7 +9,7 @@
   <button type="button" data-page="reports" id="reports-link">報表</button>
 </nav>
 <main><section class="hero"><div><h1 id="title">預約球位</h1><p id="subtitle">選擇日期、場地和時段，每筆預約扣 1 點。</p></div></section>
-<p id="status" role="status"></p><section class="panel calendar" id="calendar" aria-label="場地行事曆" hidden></section><section class="panel" id="staff-orders" hidden></section><section class="panel" id="staff-reports" hidden></section><section class="panel" id="staff-reminders" hidden></section><section id="student-scheduling" hidden><iframe title="學生排課" style="display:block;width:100%;min-height:540px;border:0"></iframe></section><section id="staff-member-lookup" hidden>
+<p id="status" role="status"></p><section class="panel calendar" id="calendar" aria-label="場地行事曆" hidden></section><section class="panel" id="staff-orders" hidden></section><section class="panel" id="staff-reports" hidden></section><section class="panel" id="staff-reminders" hidden></section><nav id="booking-sections" class="member-switch" aria-label="預約管理" hidden><button type="button" data-page="booking">場地預約</button><button type="button" data-page="student-scheduling">學員上課</button></nav><section id="student-scheduling" hidden><iframe title="學生排課" style="display:block;width:100%;min-height:540px;border:0"></iframe></section><section id="staff-member-lookup" hidden>
   <div class="panel">
     <label>會員姓名 <input type="search" id="member-lookup-search" placeholder="輸入姓名或其中一部分"></label>
     <div id="member-lookup-results" aria-label="符合的會員"></div>
@@ -24,4 +24,4 @@
   <button type="button" data-member-page="cart"><span aria-hidden="true">▱</span>購物車</button>
   <button type="button" data-member-page="account"><span aria-hidden="true">◎</span><span id="account-label">登入</span></button>
 </nav>
-<script src="app.js?v=order-payment-search"></script></html>
+<script src="app.js?v=booking-imported-students"></script></html>

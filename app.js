@@ -922,6 +922,8 @@ function dayBlockStart(date) {
 function refresh() {
   renderedDay=taipei(new Date());
   const mode=role();
+  const canScheduleStudents=mode==='desk'&&get('staff-member-lookup').dataset.deskSession==='active';
+  if(canScheduleStudents&&!editId&&isClass(view.kind)) view.kind='場租';
   const kind=mode==='member'?'場租':view.kind;
   const lesson=isClass(kind);
   const memberMode=mode==='member';
@@ -935,7 +937,11 @@ function refresh() {
   if(!get('staff-reports').hidden) renderReports();
   get('staff-orders').hidden=mode!=='desk'||staffPage!=='orders';
   if(!get('staff-orders').hidden) renderOrders();
-  const canScheduleStudents=mode==='desk'&&get('staff-member-lookup').dataset.deskSession==='active';
+  const bookingSections=get('booking-sections');
+  bookingSections.hidden=!canScheduleStudents||!['booking','student-scheduling'].includes(staffPage);
+  bookingSections.querySelectorAll('[data-page]').forEach(button=>{
+    button.setAttribute('aria-pressed',String(button.dataset.page===staffPage));
+  });
   get('student-scheduling-link').hidden=!canScheduleStudents;
   const scheduling=get('student-scheduling');
   scheduling.hidden=!canScheduleStudents||staffPage!=='student-scheduling';
@@ -961,7 +967,7 @@ function refresh() {
   get('wallet').hidden=!memberMode&&staffPage!=='wallet';
   get('workspace').dataset.page=memberMode?'member':staffPage;
   get('title').textContent=memberMode?'預約球位':
-    staffPage==='calendar'?'場地行事曆':staffPage==='booking'?get('booking-link').textContent:staffPage==='orders'?'訂單管理':staffPage==='reports'?'報表':staffPage==='reminders'?'明日預約提醒':staffPage==='member-lookup'?'會員查詢':staffPage==='student-scheduling'?'學生排課':get('wallet-link').textContent;
+    staffPage==='calendar'?'場地行事曆':staffPage==='booking'?get('booking-link').textContent:staffPage==='orders'?'訂單管理':staffPage==='reports'?'報表':staffPage==='reminders'?'明日預約提醒':staffPage==='member-lookup'?'會員查詢':staffPage==='student-scheduling'?'預約管理':get('wallet-link').textContent;
   get('subtitle').textContent=memberMode?'選擇場地與時段，可用計次券或有效的會員方案預約。':'';
   get('form-title').textContent=editId?'修改時段':mode==='coach'?'安排課程':'選擇時段';
   const ticketRental = kind==='場租' && !(view.payment==='plan' && covered(view.member,view.date));
@@ -1008,8 +1014,12 @@ function refresh() {
     ' · 剩餘 '+credit.balance.toLocaleString('zh-TW')+' 點 · '+credit.rate+' 點／小時']);
   const selectedTopUp=topUps.find(credit=>credit.payment===view.payment);
   const quotedCost=selectedTopUp?selectedTopUp.rate*view.duration:rentalCost(view.court,view.duration);
+  const courseKinds=['一對一','一對二','團體課','彈性團班'];
+  const operationKinds=mode==='desk'
+    ?['場租',publicPauseKind,'封鎖',...(canScheduleStudents&&!editId?[]:courseKinds)]
+    :courseKinds;
   get('form').innerHTML=
-    (mode==='member'?'':select('操作','kind',(mode==='desk'?['場租',publicPauseKind,'封鎖','一對一','一對二','團體課','彈性團班']:['一對一','一對二','團體課','彈性團班']).map(x=>[x,bookingKindLabel(x)]),kind))+
+    (mode==='member'?'':select('操作','kind',operationKinds.map(x=>[x,bookingKindLabel(x)]),kind))+
     (lesson?select('教練','coach',indexed(coaches),view.coach):kind==='場租'&&mode==='desk'?rentalMemberPicker():'')+
     '<label>日期<input type="date" name="date" value="'+view.date+'"'+(canRecordPast?'':' min="'+taipei(new Date())+'"')+'></label>'+
     select('場地','court',availableCourts,view.court)+
@@ -1961,7 +1971,7 @@ schedulingFrame.addEventListener('load',()=>{
   }
   if(new URL(schedulingFrame.contentWindow.location.href).searchParams.get('saved')==='1') syncState();
 });
-get('staff-menu').addEventListener('click',event=>{
+function selectStaffPage(event) {
   const button=event.target.closest('[data-page]');
   if(!button) return;
   registryRentalDraft=undefined;
@@ -1970,7 +1980,9 @@ get('staff-menu').addEventListener('click',event=>{
   announce('');
   refresh();
   if(wasScheduling&&staffPage!=='student-scheduling') syncState();
-});
+}
+get('staff-menu').addEventListener('click',selectStaffPage);
+get('booking-sections').addEventListener('click',selectStaffPage);
 get('demo-member').value=String(demoMember);
 get('demo-member').onchange=event=>{
   demoMember=Number(event.target.value);
