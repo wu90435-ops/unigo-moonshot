@@ -2180,9 +2180,47 @@ function filterPairRecipients(issuance) {
   issuance.querySelector('[data-pair-search-empty]').hidden=results.length>0;
 }
 
+const ordersPerPage=15;
+let orderPaymentFilter='pending';
+let orderSearchQuery='';
+let orderPage=1;
+function visibleOrders(orders, paymentFilter, query) {
+  const terms=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  return orders.slice().reverse().filter(order=>{
+    if(Boolean(order.confirmedAt)!==(paymentFilter==='paid')) return false;
+    if(!terms.length) return true;
+    const fields=[members[order.member],order.memberName,order.id,order.createdAt,order.confirmedAt,
+      order.transferLastFive,order.reference,...order.ids.map(ticketName)];
+    const text=fields.filter(value=>value!=null).join(' ').toLocaleLowerCase();
+    return terms.every(term=>text.includes(term));
+  });
+}
+
 function renderOrders() {
-  get('staff-orders').innerHTML=state.checkoutOrders.length?
-    state.checkoutOrders.slice().reverse().map(order=>{
+  const panel=get('staff-orders');
+  if(!get('orders-search')) {
+    panel.innerHTML='<nav aria-label="付款狀態" class="member-switch">'+
+      '<button type="button" data-order-payment="pending">待確認付款</button>'+
+      '<button type="button" data-order-payment="paid">已付款</button></nav>'+
+      '<label>搜尋訂單 <input type="search" id="orders-search" maxlength="100" placeholder="會員姓名、品項、訂單編號或日期"></label>'+
+      '<p id="orders-count" role="status"></p><div id="orders-results"></div>'+
+      '<nav id="orders-pagination" class="member-actions" aria-label="訂單分頁"></nav>';
+    get('orders-search').value=orderSearchQuery;
+  }
+  panel.querySelectorAll('[data-order-payment]').forEach(button=>{
+    button.setAttribute('aria-pressed',String(button.dataset.orderPayment===orderPaymentFilter));
+  });
+  const matches=visibleOrders(state.checkoutOrders,orderPaymentFilter,orderSearchQuery);
+  const pages=Math.max(1,Math.ceil(matches.length/ordersPerPage));
+  orderPage=Math.min(orderPage,pages);
+  const pageOrders=matches.slice((orderPage-1)*ordersPerPage,orderPage*ordersPerPage);
+  get('orders-count').textContent='共 '+matches.length+' 筆訂單';
+  get('orders-pagination').innerHTML=pages>1?
+    '<button type="button" data-order-page="-1"'+(orderPage===1?' disabled':'')+'>上一頁</button>'+
+    '<span>第 '+orderPage+'／'+pages+' 頁</span>'+
+    '<button type="button" data-order-page="1"'+(orderPage===pages?' disabled':'')+'>下一頁</button>':'';
+  get('orders-results').innerHTML=pageOrders.length?
+    pageOrders.map(order=>{
       const label=order.ids.every(id=>id.startsWith('rental-'))?'確認收款並發券':'確認收款';
       const hasCourses=order.pendingItems?.some(id=>/^(private-|pair-|flex-|adult-group$)/.test(id));
       const needsPair=order.pendingItems?.some(id=>id.startsWith('pair-'));
@@ -2206,13 +2244,13 @@ function renderOrders() {
           (order.pairRecipient!==undefined?'<p>一對二已發給 '+members[order.member]+'、'+members[order.pairRecipient]+
             '，各 '+order.pairIssuedLessons+' 堂。</p>':order.pairRepresentative?
             '<p>一對二由 '+members[order.member]+' 代表持券，共 '+order.pairIssuedLessons+' 堂。</p>':''):'';
-      return '<div class="row"><strong>'+members[order.member]+' · '+money(order.total)+'</strong>'+
-        '<p>'+order.ids.map(ticketName).join('、')+'</p><p>下單時間 '+order.createdAt.slice(0,16).replace('T',' ')+'</p>'+
+      return '<div class="row"><strong>'+escapeHtml(order.memberName||members[order.member]||'會員')+' · '+money(order.total)+'</strong>'+
+        '<p>訂單編號 '+escapeHtml(order.id)+'</p><p>'+order.ids.map(ticketName).join('、')+'</p><p>下單時間 '+order.createdAt.slice(0,16).replace('T',' ')+'</p>'+
         '<p>'+orderStatus(order)+'</p>'+(order.confirmedAt?'<p>'+paymentSummary(order)+'</p>'+
           (order.paymentMethod==='transfer'?'<p>匯款帳號後 5 碼：'+(order.transferLastFive||'未記錄')+'</p>':'')+
           '<p>'+order.confirmedBy+' · '+order.confirmedAt.slice(0,16).replace('T',' ')+'</p>':
           paymentForm(order,label))+issueButton+issuedRecord+adultStartForm+refundForm(order)+'</div>';
-    }).join(''):'<p>目前沒有訂單。</p>';
+    }).join(''):'<p>'+(orderSearchQuery.trim()?'找不到符合的訂單。':orderPaymentFilter==='paid'?'目前沒有已付款訂單。':'目前沒有待確認付款的訂單。')+'</p>';
   for(const [id,message] of adultStartMessages) showAdultStartMessage(id,message);
   for(const search of get('staff-orders').querySelectorAll('[data-pair-recipient-search]')) {
     const issuance=search.closest('[data-course-issuance]');
@@ -2220,6 +2258,28 @@ function renderOrders() {
     filterPairRecipients(issuance);
   }
 }
+get('staff-orders').addEventListener('input',event=>{
+  if(event.target.id!=='orders-search') return;
+  orderSearchQuery=event.target.value;
+  orderPage=1;
+  renderOrders();
+});
+get('staff-orders').addEventListener('click',event=>{
+  const filter=event.target.closest('[data-order-payment]');
+  if(filter) {
+    orderPaymentFilter=filter.dataset.orderPayment;
+    orderPage=1;
+    renderOrders();
+  }
+  const pageButton=event.target.closest('[data-order-page]');
+  if(pageButton&&!pageButton.disabled) {
+    const direction=pageButton.dataset.orderPage;
+    orderPage+=Number(direction);
+    renderOrders();
+    const nextFocus=get('orders-pagination').querySelector('[data-order-page="'+direction+'"]:not(:disabled)');
+    (nextFocus||get('orders-search')).focus({preventScroll:true});
+  }
+});
 get('staff-orders').addEventListener('input',event=>{
   const form=event.target.closest('.refund-form');
   if(!form) return;
@@ -2291,6 +2351,10 @@ get('staff-orders').addEventListener('submit',async event=>{
   if(await sharedAction('/api/orders/confirm',{id,amount:Number(amount),method,transferLastFive})) {
     paymentDrafts.delete(id);
     const order=state.checkoutOrders.find(item=>item.id===id);
+    orderPaymentFilter='paid';
+    const confirmedIndex=visibleOrders(state.checkoutOrders,'paid',orderSearchQuery).findIndex(item=>item.id===id);
+    orderPage=Math.floor(Math.max(0,confirmedIndex)/ordersPerPage)+1;
+    renderOrders();
     announce(order?.issuedPoints?'收款已確認，已發放 '+order.issuedPoints+' 點計次券至 '+members[order.member]+' 的帳戶。':'收款已確認。');
   }
 });
