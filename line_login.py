@@ -9,7 +9,7 @@ from secrets import compare_digest, randbelow, token_urlsafe
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from flask import Blueprint, Response, redirect, request
+from flask import Blueprint, Response, g, redirect, request
 import psycopg
 from psycopg import Error as DatabaseError
 
@@ -292,6 +292,9 @@ def staff_token_hash(token):
 
 
 def staff_line_permissions(token):
+    cached = g.get("staff_line_permission")
+    if cached and cached[0] == token:
+        return cached[1]
     try:
         with member_database() as db:
             row = db.execute("""
@@ -302,7 +305,9 @@ def staff_line_permissions(token):
             """, (staff_token_hash(token),)).fetchone()
     except DatabaseError:
         return 503, None
-    return (200, row) if row else (401, None)
+    result = (200, row) if row else (401, None)
+    g.staff_line_permission = (token, result)
+    return result
 
 
 def revoke_staff_line_session(token):

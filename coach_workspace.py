@@ -4,7 +4,7 @@ import json
 import os
 import re
 from datetime import date, datetime, time, timedelta
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID, uuid4, uuid5
 
 from flask import redirect, render_template_string, request
@@ -282,6 +282,7 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
   const selected = new Map();
   let matches = [];
   let requestNumber = 0;
+  let searchController;
   let timer;
   function renderSelected() {
     list.replaceChildren();
@@ -309,6 +310,7 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
   });
   query.addEventListener('input', () => {
     clearTimeout(timer);
+    searchController?.abort();
     const current = ++requestNumber;
     const text = query.value.trim();
     matches = [];
@@ -318,8 +320,9 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
     if (!text) return;
     timer = setTimeout(async () => {
       try {
+        searchController = new AbortController();
         const response = await fetch('/staff/lesson-students', {
-          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:text})
+          method:'POST', signal:searchController.signal, headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:text})
         });
         const data = await response.json();
         if (current !== requestNumber) return;
@@ -388,6 +391,11 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 {% if lesson.court == loop.index0 %}selected{% endif %}>{{ court }}</option>{% endfor %}</select></label>
 <button>儲存改期</button></form>{% endif %}</article>
 {% else %}<p>目前沒有課程。</p>{% endfor %}
+{% if pages > 1 %}<nav class="coach-picker" aria-label="課表分頁">
+{% if previous_page %}<a href="{{ previous_page }}">上一頁</a>{% endif %}
+<span>第 {{ page }}／{{ pages }} 頁</span>
+{% if next_page %}<a href="{{ next_page }}">下一頁</a>{% endif %}
+</nav>{% endif %}
 </section>"""
 
 
@@ -471,6 +479,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
             if origin.scheme != "https" or origin.netloc != request.host:
                 return "請從工作台送出變更。", 403
         now = datetime.now(TAIPEI)
+        page_text = request.args.get("page", "1")
+        page = max(1, int(page_text)) if page_text.isascii() and page_text.isdigit() and len(page_text) <= 7 else 1
         charge_coach = coach_access(token)[1] if can_open_desk else coach
         can_charge = charge_coach is not None
         tickets_by_lesson = {}
@@ -478,6 +488,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
         draft = {}
         notice = "已儲存。" if request.args.get("saved") == "1" else ""
         error = None
+        values = request.form.to_dict() if write else {}
+        actor = charge_actor(token) if can_charge and values.get("action") == "charge" else None
         try:
             with booking_store(None, url, write=write) as (db, table, placeholder, lock):
                 row = db.execute(f"select version,data from {table} where id=1{lock}").fetchone()
@@ -486,8 +498,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                 version, data = row
                 state = json.loads(data)
                 if write:
-                    previous = booking_snapshots(state["items"])
-                    values = request.form.to_dict()
+                    previous = (booking_snapshots(state["items"])
+                                if values.get("action") in ("create", "reschedule", "court") else None)
                     if values.get("action") == "create":
                         values["extra_dates"] = request.form.getlist("extra_date")
                         draft = values
@@ -501,7 +513,6 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                             selected_students = students
                             values["registry_students"] = students
                     if not error and values.get("action") == "charge":
-                        actor = charge_actor(token) if can_charge else None
                         index, _, name = values.get("ticket", "").partition(":")
                         if not can_charge:
                             return "只有教練或兼任身分可在課表扣堂。", 403
@@ -517,14 +528,22 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                     elif not error:
                         error = update_coach_schedule(state, coach, values, now)
                     if not error:
-                        append_booking_history(state, previous)
+                        if previous is not None:
+                            append_booking_history(state, previous)
                         db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
                                    (version + 1, json.dumps(state, ensure_ascii=False)))
+                if not write or error:
+                    lessons = sorted(
+                        (item for item in state["items"] if item.get("coach") == coach and item.get("kind") in LESSONS),
+                        key=lambda item: (item["date"], item["start"]), reverse=True,
+                    )
+                    pages = max(1, (len(lessons) + 19) // 20)
+                    page = min(page, pages)
+                    lessons = lessons[(page - 1) * 20:page * 20]
                 if can_charge and (not write or error):
                     finished = [
-                        lesson for lesson in state["items"]
-                        if lesson.get("coach") == coach and lesson.get("registryStudents")
-                        and lesson.get("kind") in LESSONS and not lesson.get("cancelledAt")
+                        lesson for lesson in lessons
+                        if lesson.get("registryStudents") and not lesson.get("cancelledAt")
                         and datetime.combine(date.fromisoformat(lesson["date"]), time.min, TAIPEI)
                         + timedelta(hours=lesson["end"]) <= now
                     ]
@@ -541,18 +560,19 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                         }
         except DatabaseError:
             return "暫時無法存取課表。", 503
+        params = {"coach": coach} if can_open_desk else {}
         if write and not error:
-            url = f"{request.path}?coach={coach}&saved=1" if can_open_desk else "/coach?saved=1"
-            return redirect(url, code=303)
-        lessons = sorted((item for item in state["items"] if item.get("coach") == coach
-                          and item.get("kind") in LESSONS), key=lambda item: (item["date"], item["start"]),
-                         reverse=True)
+            saved_page = 1 if values.get("action") == "create" else page
+            return redirect(f"{request.path}?{urlencode(dict(params, page=saved_page, saved=1))}", code=303)
+        previous_page = f"{request.path}?{urlencode(dict(params, page=page-1))}" if page > 1 else None
+        next_page = f"{request.path}?{urlencode(dict(params, page=page+1))}" if page < pages else None
         availability = sorted((key.split("/", 1)[1], window)
                               for key, window in state.get("availability", {}).items()
                               if key.startswith(f"{coach}/") and key.split("/", 1)[1] >= now.date().isoformat())
         body = render_template_string(COACH, name=COACHES[coach], notice=error or notice, clock=clock,
                                       today=now.date().isoformat(), now=now.strftime("%Y-%m-%dT%H:%M"),
-                                      courts=COURTS, lessons=lessons, availability=availability,
+                                      courts=COURTS, lessons=lessons, availability=availability, page=page, pages=pages,
+                                      previous_page=previous_page, next_page=next_page,
                                       desk=can_open_desk, coach=coach, coaches=COACHES,
                                       embedded=embedded, schedule_path=request.path, tickets_by_lesson=tickets_by_lesson, selected_students=selected_students,
                                       kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4(), draft=draft)

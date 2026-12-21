@@ -352,10 +352,19 @@ def api(operation):
         return handler.reply(503, {"error": "試用資料庫尚未設定。"})
     try:
         if request.method == "GET" and operation == "state":
+            known = request.args.get("version", "")
+            known_version = int(known) if known.isascii() and known.isdigit() and len(known) <= 18 else -1
             with booking_store(None, database_url) as (db, table, placeholder, _):
-                if db.execute(f"select id from {table} where id=1").fetchone() is None:
+                query = f"select version, case when version={placeholder} then null else data end from {table} where id=1"
+                row = db.execute(query, (known_version,)).fetchone()
+                if row is None:
                     db.execute(f"insert into {table} values (1, 0, {placeholder}) on conflict do nothing",
                                (json.dumps(seed(), ensure_ascii=False),))
+                    row = db.execute(query, (-1,)).fetchone()
+            version, data = row
+            if data is None and version == known_version:
+                return Response(status=204)
+            return {"version": version, "state": json.loads(data)}
         return handler.do_GET() if request.method == "GET" else handler.do_POST()
     except DatabaseError as error:
         detail = str(error).lower()

@@ -112,17 +112,36 @@ const save=()=> {
   const {points,lessons,items,availability,memberships,planPoints}=state;
   return sharedAction('/api/state',{version:revision,state:{points,lessons,items,availability,memberships,planPoints}});
 };
+let activeStateSync;
 async function syncState(force=false) {
   if(pending&&!force) return;
+  if(activeStateSync) {
+    if(!force) return activeStateSync;
+    await activeStateSync;
+    return syncState(true);
+  }
+  activeStateSync=(async ()=>{
+    try {
+      const query=revision<0?'':'?version='+revision;
+      const response=await fetch('/api/state'+query,{cache:'no-store'});
+      if(response.status===204) {
+        if(!pending&&renderedDay!==taipei(new Date())) refresh();
+        return;
+      }
+      if(!response.ok) throw new Error();
+      const payload=await response.json();
+      if((!pending||force)&&(receive(payload)||renderedDay!==taipei(new Date()))) refresh();
+    } catch {
+      if(revision<0) warn('共用試用資料目前無法連線。');
+    }
+  })();
   try {
-    const response=await fetch('/api/state',{cache:'no-store'});
-    if(!response.ok) throw new Error();
-    const payload=await response.json();
-    if((!pending||force)&&(receive(payload)||renderedDay!==taipei(new Date()))) refresh();
-  } catch {
-    if(revision<0) warn('共用試用資料目前無法連線。');
+    return await activeStateSync;
+  } finally {
+    activeStateSync=undefined;
   }
 }
+
 let view = {date:firstDate,court:0,start:opening,duration:1,kind:'場租',member:0,coach:0,students:[]};
 let studentQuery='';
 let editId;
@@ -1946,9 +1965,11 @@ get('staff-menu').addEventListener('click',event=>{
   const button=event.target.closest('[data-page]');
   if(!button) return;
   registryRentalDraft=undefined;
+  const wasScheduling=staffPage==='student-scheduling';
   staffPage=button.dataset.page;
   announce('');
   refresh();
+  if(wasScheduling&&staffPage!=='student-scheduling') syncState();
 });
 get('demo-member').value=String(demoMember);
 get('demo-member').onchange=event=>{
@@ -2553,6 +2574,6 @@ openSignedInDesk();
 refresh();
 syncState();
 setInterval(()=>{
-  if(!document.hidden&&!document.activeElement.matches('input,select,textarea')) syncState();
+  if(!document.hidden&&staffPage!=='student-scheduling'&&!document.activeElement?.matches('input,select,textarea')) syncState();
 },10000);
 window.addEventListener('focus',()=>syncState());
