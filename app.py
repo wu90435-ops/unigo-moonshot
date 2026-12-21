@@ -1,3 +1,4 @@
+from base64 import urlsafe_b64decode
 import json
 import os
 from copy import deepcopy
@@ -12,7 +13,7 @@ from flask import Flask, Response, redirect, request
 from psycopg import Error as DatabaseError
 
 from server import Handler, ROOT, TAIPEI, append_booking_history, booking_snapshots, booking_store, seed
-from member_booking import apply_member_booking, extend_ticket_expiry
+from member_booking import apply_member_booking, charge_registry_lesson, extend_ticket_expiry
 from coach_workspace import COACHES, register_staff_workspace
 from line_login import (
     DESK_COOKIE, STAFF_TOKEN_PREFIX, bind_member, line_login, member_database,
@@ -106,7 +107,22 @@ def coach_access(token):
     return status, coach if status == 200 and type(coach) is int and 0 <= coach < len(COACHES) else None
 
 
-register_staff_workspace(app, DESK_COOKIE, desk_search, coach_access)
+def staff_charge_actor(token):
+    if not token:
+        return None
+    if token.startswith(STAFF_TOKEN_PREFIX):
+        status, permissions = staff_line_permissions(token)
+        return f"line:{permissions[2]}:{permissions[3]}" if status == 200 else None
+    # Called only after the staff RPC has accepted this Supabase access token.
+    try:
+        payload = token.split(".")[1]
+        subject = json.loads(urlsafe_b64decode(payload + "=" * (-len(payload) % 4))).get("sub")
+        return f"supabase:{subject}" if subject else None
+    except (ValueError, IndexError, AttributeError):
+        return None
+
+
+register_staff_workspace(app, DESK_COOKIE, desk_search, coach_access, staff_charge_actor)
 
 
 @app.after_request
@@ -204,6 +220,38 @@ def desk_line_binding():
     if not isinstance(body, dict) or any(not isinstance(body.get(key), str) for key in ("phone", "code")):
         return {"error": "請選擇會員並輸入綁定碼。"}, 400
     return bind_member("legacy:" + body["phone"], body["code"].strip())
+
+
+@app.post("/desk/lesson-charge")
+def desk_lesson_charge():
+    token = request.cookies.get(DESK_COOKIE)
+    status, _ = desk_search(token, "")
+    if status != 200:
+        return {"error": "請先登入櫃檯。"}, 503 if status >= 500 else 401
+    body = request.get_json(silent=True)
+    if (not isinstance(body, dict) or type(body.get("index")) is not int
+            or any(not isinstance(body.get(key), str) for key in ("phone", "id", "name"))):
+        return {"error": "請選擇課程與票券。"}, 400
+    actor = staff_charge_actor(token)
+    url = os.environ.get("DATABASE_URL")
+    if not url or not actor:
+        return {"error": "暫時無法確認櫃檯工作階段。"}, 503
+    try:
+        with booking_store(None, url, write=True) as (db, table, placeholder, lock):
+            row = db.execute(f"select version,data from {table} where id=1{lock}").fetchone()
+            if not row:
+                return {"error": "暫時無法讀取課表。"}, 503
+            version, data = row
+            state = json.loads(data)
+            status, error = charge_registry_lesson(db, state, body["id"], "legacy:" + body["phone"],
+                                                   body["index"], body["name"], actor, datetime.now(TAIPEI))
+            if error:
+                return {"error": error}, status
+            db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
+                       (version + 1, json.dumps(state, ensure_ascii=False)))
+        return {"charged": True}
+    except DatabaseError:
+        return {"error": "暫時無法確認是否已扣堂，請重新查詢。"}, 503
 
 
 @app.post("/desk/ticket-expiry")

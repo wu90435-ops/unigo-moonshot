@@ -65,6 +65,8 @@ def record_list(rows, empty):
 
 def member_portal(member, bookings, orders, logout):
     courts = ("1F-1", "1F-2", "VIP", "2F-1", "2F-2")
+    charges = member.get("lesson_charges") or []
+    charged_ids = {entry.get("lesson_id") for entry in charges}
     booking_rows = []
     for item in bookings:
         court = item.get("court")
@@ -72,6 +74,8 @@ def member_portal(member, bookings, orders, logout):
         title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
         time_range = f'{member_value(item.get("start"))}–{member_value(item.get("end"))}'
         status = "已取消" if item.get("cancelledAt") else "已預約"
+        if item.get("id") in charged_ids:
+            status += " · 已扣 1 堂"
         booking_rows.append(f'<strong>{title}</strong><p>{time_range} · {member_value(court_name)} · {status}</p>')
 
     order_rows = []
@@ -82,6 +86,12 @@ def member_portal(member, bookings, orders, logout):
         status = "已收款" if order.get("confirmedAt") else "待確認匯款"
         order_rows.append(f'<strong>{member_value(date)} · {amount}</strong><p>{status}</p>')
 
+    usage_rows = [
+        f'<strong>{member_value(entry.get("lesson_date"))} · 扣 1 堂</strong>'
+        f'<p>{member_value(entry.get("kind"))} · {member_value(entry.get("ticket"))}'
+        f' · 扣後剩餘 {member_value(entry.get("remaining"))} 堂</p>'
+        for entry in reversed(charges)
+    ]
     ticket_rows = [
         f'<strong>{member_value(ticket.get("ticket"))}</strong>' + member_facts((
             ("剩餘次數", ticket.get("remaining")), ("到期日", ticket.get("expiry")),
@@ -89,7 +99,8 @@ def member_portal(member, bookings, orders, logout):
     ]
     sections = (
         ("預約紀錄", record_list(booking_rows, "目前沒有預約紀錄。")),
-        ("結帳紀錄", record_list(order_rows, "目前沒有結帳紀錄。")),
+        ("結帳紀錄", record_list(order_rows, "目前沒有結帳紀錄。") +
+         ('<h3>票券使用紀錄</h3>' + record_list(usage_rows, "") if usage_rows else "")),
         ("我的票券", record_list(ticket_rows, "目前沒有票券。")),
         ("個人資訊", member_facts((
             ("姓名", member.get("name")), ("暱稱", member.get("nickname")),
@@ -284,7 +295,7 @@ def staff_line_permissions(token):
     try:
         with member_database() as db:
             row = db.execute("""
-                select a.desk, a.coach_id
+                select a.desk, a.coach_id, a.channel_id, a.line_subject
                 from unigo_members.staff_line_sessions s
                 join unigo_members.staff_line_access a using (channel_id, line_subject)
                 where s.token_hash=%s and s.expires_at>now()

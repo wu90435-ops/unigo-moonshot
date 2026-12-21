@@ -3,14 +3,15 @@
 import json
 import os
 import re
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from flask import redirect, render_template_string, request
 from markupsafe import Markup
 from psycopg import Error as DatabaseError
 
+from member_booking import charge_registry_lesson, lesson_ticket_choices
 from server import TAIPEI, append_booking_history, booking_snapshots, booking_store
 
 COACHES = ("叢宇教練", "震宇教練", "Lenna 教練")
@@ -101,6 +102,28 @@ def update_coach_schedule(state, coach, values, now):
     return None
 
 
+def create_lesson_series(state, coach, values, now):
+    repeat = values.get("repeat", "1")
+    if repeat == "1":
+        return update_coach_schedule(state, coach, values, now)
+    if repeat != "4":
+        return "請選擇有效的排課頻率。"
+    try:
+        start = date.fromisoformat(values.get("date", ""))
+        root = UUID(values.get("id", ""))
+        days = [start + timedelta(weeks=week) for week in range(4)]
+    except (ValueError, OverflowError):
+        return "請選擇有效的開始日期。"
+    staged = dict(state, items=list(state["items"]))
+    for week, day in enumerate(days):
+        booking_id = str(root if week == 0 else uuid5(root, str(week)))
+        error = update_coach_schedule(staged, coach, dict(values, date=day.isoformat(), id=booking_id), now)
+        if error:
+            return f"{day.isoformat()}：{error}本次固定課程尚未新增。"
+    state["items"] = staged["items"]
+    return None
+
+
 def resolve_students(db, phones):
     numbers = [number.strip() for number in re.split(r"[,，\s]+", phones.strip()) if number.strip()]
     if not numbers:
@@ -166,6 +189,7 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 <label>日期<input type="date" name="date" min="{{ today }}" required></label>
 <label>開始<input type="time" name="start" step="1800" required></label>
 <label>課程長度<select name="duration"><option value="1">1 小時</option><option value="2">2 小時</option></select></label>
+<label>排課頻率<select name="repeat"><option value="1">單堂</option><option value="4">每週同時段，共 4 堂</option></select></label>
 <label>學員手機<input name="phones" maxlength="350" placeholder="多人請用逗號分隔"></label>
 <p>一對一填 1 位、一對二填 2 位、團體課至少 1 位。彈性團班先開課，學員欄留空。</p>
 <button class="primary">新增課程</button></form></section>
@@ -175,6 +199,19 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 <p>{{ clock(lesson.start) }}–{{ clock(lesson.end) }}　{{ courts[lesson.court] if lesson.court in range(courts|length) else '' }}
 {% if lesson.cancelledAt %}　已取消{% endif %}</p>
 {% if lesson.registryStudents %}<p>學員：{{ lesson.registryStudents | map(attribute='name') | join('、') }}</p>{% endif %}
+{% for student in lesson.registryStudents or [] %}
+{% if lesson.registryCharges and student.sourceId in lesson.registryCharges %}
+<p>{{ student.name }} · 已扣 1 堂</p>
+{% elif lesson.id in tickets_by_lesson %}
+{% set choices = tickets_by_lesson[lesson.id].get(student.sourceId, []) %}
+{% if choices %}
+<form method="post"><input type="hidden" name="action" value="charge">
+<input type="hidden" name="id" value="{{ lesson.id }}"><input type="hidden" name="student" value="{{ student.sourceId }}">
+<label>{{ student.name }} 的課券<select name="ticket" required>
+<option value="">請選票券</option>{% for index, name in choices %}<option value="{{ index }}:{{ name }}">{{ name }}（第 {{ index + 1 }} 張）</option>{% endfor %}
+</select></label><button>確認出席並扣 1 堂</button></form>
+{% else %}<p>{{ student.name }} · 無可扣堂的課券</p>{% endif %}
+{% endif %}{% endfor %}
 {% if not lesson.cancelledAt and not lesson.charged and lesson.date ~ 'T' ~ clock(lesson.start) > now %}
 <form method="post"><input type="hidden" name="action" value="reschedule">
 <input type="hidden" name="id" value="{{ lesson.id }}">
@@ -187,7 +224,7 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 </section>"""
 
 
-def register_staff_workspace(app, cookie, desk_search, coach_access):
+def register_staff_workspace(app, cookie, desk_search, coach_access, charge_actor):
     @app.get("/staff")
     def staff_workspace():
         token = request.cookies.get(cookie)
@@ -231,6 +268,9 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
             if origin.scheme != "https" or origin.netloc != request.host:
                 return "請從工作台送出變更。", 403
         now = datetime.now(TAIPEI)
+        charge_coach = coach_access(token)[1] if can_open_desk else coach
+        can_charge = charge_coach is not None
+        tickets_by_lesson = {}
         notice = "已儲存。" if request.args.get("saved") == "1" else ""
         error = None
         try:
@@ -249,12 +289,45 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
                             error = "有學員手機重複、找不到會員或對應多筆資料，請確認後再排課。"
                         else:
                             values["registry_students"] = students
-                    if not error:
+                    if not error and values.get("action") == "charge":
+                        actor = charge_actor(token) if can_charge else None
+                        index, _, name = values.get("ticket", "").partition(":")
+                        if not can_charge:
+                            return "只有教練或兼任身分可在課表扣堂。", 403
+                        if not actor or not index.isascii() or not index.isdigit() or len(index) > 6:
+                            error = "請確認登入及課券選擇。"
+                        else:
+                            _, error = charge_registry_lesson(
+                                db, state, values.get("id"), values.get("student"),
+                                int(index), name, actor, now, coach=coach,
+                            )
+                    elif not error and values.get("action") == "create":
+                        error = create_lesson_series(state, coach, values, now)
+                    elif not error:
                         error = update_coach_schedule(state, coach, values, now)
                     if not error:
                         append_booking_history(state, previous)
                         db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
                                    (version + 1, json.dumps(state, ensure_ascii=False)))
+                if can_charge and (not write or error):
+                    finished = [
+                        lesson for lesson in state["items"]
+                        if lesson.get("coach") == coach and lesson.get("registryStudents")
+                        and lesson.get("kind") in LESSONS and not lesson.get("cancelledAt")
+                        and datetime.combine(date.fromisoformat(lesson["date"]), time.min, TAIPEI)
+                        + timedelta(hours=lesson["end"]) <= now
+                    ]
+                    ids = {student["sourceId"] for lesson in finished for student in lesson["registryStudents"]}
+                    if ids:
+                        records = dict(db.execute("""
+                            select source_id, record from unigo_members.imported_members where source_id=any(%s)
+                        """, (list(ids),)).fetchall())
+                        tickets_by_lesson = {
+                            lesson["id"]: {
+                                student["sourceId"]: lesson_ticket_choices(records.get(student["sourceId"], {}), lesson)
+                                for student in lesson["registryStudents"]
+                            } for lesson in finished
+                        }
         except DatabaseError:
             return "暫時無法存取課表。", 503
         if write and not error:
@@ -270,7 +343,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access):
                                       today=now.date().isoformat(), now=now.strftime("%Y-%m-%dT%H:%M"),
                                       courts=COURTS, lessons=lessons, availability=availability,
                                       desk=can_open_desk, coach=coach, coaches=COACHES,
-                                      embedded=embedded, schedule_path=request.path,
+                                      embedded=embedded, schedule_path=request.path, tickets_by_lesson=tickets_by_lesson,
                                       kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4())
         return render_template_string(PAGE, title="教練課表", body=Markup(body), embedded=embedded), (
             400 if error else 200

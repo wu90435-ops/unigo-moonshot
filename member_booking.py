@@ -1,6 +1,7 @@
 """Apply imported-ticket bookings to a locked member record and schedule."""
 
 from datetime import date, datetime, time, timedelta
+import json
 import re
 from uuid import UUID
 
@@ -110,4 +111,58 @@ def apply_member_booking(state, member, source_id, body, now):
                       registryMember=source_id, registryTicket=index, registryName=member["name"],
                       cost=hours, payment="registry-ticket", bookingSource="desk",
                       recordedAt=now.isoformat(timespec="seconds")))
+    return 200, None
+
+
+def lesson_ticket_choices(member, lesson):
+    """Return course tickets usable on the lesson date, retaining the original ticket index."""
+    kind = lesson["kind"]
+    labels = ("團體課", "團班") if kind == "團體課" else (kind,)
+    if kind == "彈性團班":
+        return []
+    day = date.fromisoformat(lesson["date"])
+    choices = []
+    for index, ticket in enumerate(member.get("tickets") or []):
+        name = str(ticket.get("ticket") or "")
+        expiry = ticket_expiry(ticket.get("expiry"))
+        if not any(label in name for label in labels) or "彈性團班" in name:
+            continue
+        if not str(ticket.get("remaining") or "").isdigit() or int(ticket["remaining"]) < 1:
+            continue
+        if ticket.get("expiry") and (expiry is None or expiry < day):
+            continue
+        choices.append((index, name))
+    return choices
+
+
+def charge_registry_lesson(db, state, lesson_id, source_id, index, name, actor, now, coach=None):
+    """Charge once per lesson and student while the caller holds the schedule row lock."""
+    lesson = next((item for item in state["items"] if item.get("id") == lesson_id), None)
+    if (not lesson or (coach is not None and lesson.get("coach") != coach)
+            or not any(student.get("sourceId") == source_id for student in lesson.get("registryStudents") or [])):
+        return 404, "找不到這位學員的課程。"
+    day = date.fromisoformat(lesson["date"])
+    end = datetime.combine(day, time.min, TAIPEI) + timedelta(hours=lesson["end"])
+    if lesson.get("cancelledAt") or now < end:
+        return 400, "課程已取消或尚未結束，無法扣堂。"
+    if source_id in (lesson.get("registryCharges") or {}):
+        return 409, "這位學員已扣堂。"
+    row = db.execute("select record from unigo_members.imported_members where source_id=%s for update",
+                     (source_id,)).fetchone()
+    if not row:
+        return 404, "找不到這位學員。"
+    member = row[0]
+    if any(entry.get("lesson_id") == lesson_id for entry in member.get("lesson_charges") or []):
+        return 409, "這位學員已扣堂。"
+    if (index, name) not in lesson_ticket_choices(member, lesson):
+        return 400, "這張課券不適用或堂數不足，請重新選擇。"
+    ticket = member["tickets"][index]
+    remaining = int(ticket["remaining"]) - 1
+    ticket["remaining"] = str(remaining)
+    entry = dict(lesson_id=lesson_id, lesson_date=lesson["date"], kind=lesson["kind"],
+                 ticket=name, remaining=remaining, charged_at=now.isoformat(timespec="seconds"), actor=actor)
+    member.setdefault("lesson_charges", []).append(entry)
+    lesson.setdefault("registryCharges", {})[source_id] = entry
+    db.execute("update unigo_members.imported_members set record=%s::jsonb where source_id=%s",
+               (json.dumps(member, ensure_ascii=False), source_id))
     return 200, None

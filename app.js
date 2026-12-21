@@ -1669,6 +1669,40 @@ function renderRegistryMatches(query,list,detail) {
     empty.textContent='目前沒有票券或儲值點數。';
     balances.append(empty);
   }
+  const chargeableLessons=state.items.filter(item=>!item.cancelledAt&&at(item.date,item.end)<=Date.now()
+    &&item.registryStudents?.some(student=>student.sourceId==='legacy:'+selected.phone));
+  if(chargeableLessons.length) {
+    const charges=document.createElement('details');
+    const summary=document.createElement('summary');
+    summary.textContent='課後扣堂';
+    charges.append(summary);
+    for(const item of chargeableLessons.slice().reverse()) {
+      const row=document.createElement('div');
+      const lesson=document.createElement('p');
+      lesson.textContent=item.date+' '+clock(item.start)+' · '+item.kind;
+      row.append(lesson);
+      if(item.registryCharges?.['legacy:'+selected.phone]) {
+        lesson.append(' · 已扣 1 堂');
+      } else {
+        const form=document.createElement('form');
+        form.dataset.lessonCharge=item.id;
+        form.dataset.lessonPhone=selected.phone;
+        form.innerHTML='<label>課券<select name="ticket" required><option value="">請選票券</option></select></label>'+
+          '<button type="submit">扣 1 堂</button><p role="status"></p>';
+        selected.tickets.forEach((ticket,index)=>{
+          const label=String(ticket.ticket||'');
+          const match=item.kind==='團體課'?/團體課|團班/.test(label):label.includes(item.kind);
+          if(match&&!label.includes('彈性團班')&&Number(ticket.remaining)>0) {
+            form.elements.ticket.add(new Option(label+'（第 '+(index+1)+' 張）',String(index)));
+          }
+        });
+        if(form.elements.ticket.options.length>1) row.append(form);
+        else lesson.append(' · 無可扣堂的課券');
+      }
+      charges.append(row);
+    }
+    panel.append(charges);
+  }
   const binding=document.createElement('details');
   const bindingTitle=document.createElement('summary');
   bindingTitle.textContent='綁定 LINE';
@@ -1756,6 +1790,36 @@ async function submitRegistryBooking(body) {
 }
 get('member-lookup-detail').addEventListener('submit',async event=>{
   const form=event.target;
+  if(form.dataset.lessonCharge) {
+    event.preventDefault();
+    if(role()!=='desk') return;
+    const button=form.querySelector('button');
+    if(button.disabled) return;
+    const output=form.querySelector('[role="status"]');
+    const phone=form.dataset.lessonPhone;
+    const index=Number(form.elements.ticket.value);
+    const ticket=registrySearch.records.find(member=>member.phone===phone)?.tickets[index];
+    if(!ticket) return;
+    button.disabled=true;
+    try {
+      const response=await fetch('/desk/lesson-charge',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({phone,id:form.dataset.lessonCharge,index,name:ticket.ticket})
+      });
+      if(response.status===401) return location.replace('/desk/lookup');
+      const result=await response.json();
+      if(!response.ok) { output.textContent=result.error; return; }
+      registrySearch.query='';
+      await syncState();
+      if(staffPage==='member-lookup') renderMemberLookup();
+      announce('已扣 1 堂。');
+    } catch {
+      output.textContent='暫時無法確認是否已扣堂，請重新查詢。';
+    } finally {
+      button.disabled=false;
+    }
+    return;
+  }
   if(form.dataset.ticketExpiryPhone) {
     event.preventDefault();
     if(role()==='desk') await submitTicketExpiry(form);
