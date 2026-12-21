@@ -72,13 +72,18 @@ function receive(payload) {
   revision=payload.version;
   return changed;
 }
-async function sharedAction(path,body) {
+async function sharedAction(path,body,expectedBooking) {
   pending=true;
   let succeeded=false;
   try {
     const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     if(response.status===401&&get('staff-member-lookup').dataset.deskSession==='active') {
       location.replace('/desk/lookup');
+      return false;
+    }
+    if(response.status===413) {
+      await syncState(true);
+      warn('預約資料超過可送出的大小，這次未儲存。');
       return false;
     }
     const payload=await response.json();
@@ -98,19 +103,31 @@ async function sharedAction(path,body) {
       throw new Error('Missing application response');
     }
   } catch {
-    await syncState(true);
-    succeeded=path==='/api/orders'&&state.checkoutOrders.some(order=>order.id===body.id&&order.member===body.member);
+    const synced=await syncState(true);
+    if(synced&&path==='/desk/member-booking') {
+      succeeded=state.items.some(item=>item.id===body.id&&item.registryMember==='legacy:'+body.phone&&
+        (body.action==='cancel'?Boolean(item.cancelledAt):!item.cancelledAt));
+    } else if(synced&&expectedBooking) {
+      succeeded=state.items.some(item=>!item.cancelledAt&&
+        ['id','kind','date','court','start','end','member','payment','planId','cost']
+          .every(key=>item[key]===expectedBooking[key]));
+    } else if(synced&&path==='/api/orders') {
+      succeeded=state.checkoutOrders.some(order=>order.id===body.id&&order.member===body.member);
+    }
     if(succeeded) announce('');
-    else warn('暫時無法確認操作結果，請先查看預約或訂單紀錄，再試一次。');
+    else if(expectedBooking||path==='/desk/member-booking') {
+      warn(synced?'尚未查到這筆場地預約結果，請確認行事曆與票券餘額後再試。':
+        '暫時無法確認場地預約是否已儲存，請先查看行事曆和票券餘額。');
+    } else warn('暫時無法確認操作結果，請先查看預約或訂單紀錄，再試一次。');
   } finally {
     pending=false;
   }
   refresh();
   return succeeded;
 }
-const save=()=> {
+const save=(expectedBooking)=> {
   const {points,lessons,items,availability,memberships,planPoints}=state;
-  return sharedAction('/api/state',{version:revision,state:{points,lessons,items,availability,memberships,planPoints}});
+  return sharedAction('/api/state',{version:revision,state:{points,lessons,items,availability,memberships,planPoints}},expectedBooking);
 };
 let activeStateSync;
 async function syncState(force=false) {
@@ -122,7 +139,7 @@ async function syncState(force=false) {
   }
   activeStateSync=(async ()=>{
     try {
-      const query=revision<0?'':'?version='+revision;
+      const query=force||revision<0?'':'?version='+revision;
       const response=await fetch('/api/state'+query,{cache:'no-store'});
       if(response.status===204) {
         if(!pending&&renderedDay!==taipei(new Date())) refresh();
@@ -130,9 +147,15 @@ async function syncState(force=false) {
       }
       if(!response.ok) throw new Error();
       const payload=await response.json();
-      if((!pending||force)&&(receive(payload)||renderedDay!==taipei(new Date()))) refresh();
+      if(!payload?.state||!Number.isInteger(payload.version)) return false;
+      if(!pending||force) {
+        const changed=receive(payload);
+        if(force||changed||renderedDay!==taipei(new Date())) refresh();
+      }
+      return true;
     } catch {
       if(revision<0) warn('共用試用資料目前無法連線。');
+      return false;
     }
   })();
   try {
@@ -1768,6 +1791,8 @@ function renderRegistryMatches(query,list,detail) {
       '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="'+(draft?.hours??1)+'" required></label>'+
       '<button class="primary" type="submit">代訂並扣次</button>';
     panel.append(form);
+  } else if(draft) {
+    add('p','這位會員目前沒有可用於場地預約且有剩餘時數的計次券。');
   }
   const history=document.createElement('details');
   const historyLabel=document.createElement('summary');
@@ -2522,7 +2547,7 @@ get('form').onsubmit=async event=>{
   if(existing) state.items[state.items.indexOf(existing)]=item;
   else state.items.push(item);
   editId=undefined;
-  if(!await save()) return;
+  if(!await save(kind==='場租'?item:undefined)) return;
   if(kind==='彈性團班') view.capacity=undefined;
   announce(existing?'修改成功。':kind==='場租'?('預約成功，已扣 '+cost+' 點。'):lesson?'排課成功，場地已保留。':'時段已封鎖。');
 };
