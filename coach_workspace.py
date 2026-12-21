@@ -57,7 +57,7 @@ def update_coach_schedule(state, coach, values, now):
         count = len(students)
         if ((kind == "一對一" and count != 1) or (kind == "一對二" and count != 2)
                 or (kind == "團體課" and count < 1) or (kind == "彈性團班" and count)):
-            return "請依課程類型填寫學員手機。"
+            return "請依課程類型選擇學員。"
         duration = 2 if values.get("duration") == "2" else 1
     else:
         if (not booking or booking.get("coach") != coach or booking.get("kind") not in LESSONS
@@ -143,6 +143,21 @@ def resolve_students(db, phones):
     return students
 
 
+def resolve_selected_students(db, ids):
+    if len(ids) > 20 or len(set(ids)) != len(ids) or any(not 0 < len(value) <= 120 for value in ids):
+        return None
+    if not ids:
+        return []
+    rows = db.execute("""
+        select source_id, record ->> 'name' from unigo_members.imported_members
+        where source_id=any(%s) and coalesce(record ->> 'name', '') <> ''
+    """, (ids,)).fetchall()
+    names = dict(rows)
+    if len(names) != len(ids):
+        return None
+    return [{"sourceId": source_id, "name": names[source_id]} for source_id in ids]
+
+
 PAGE = """<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{ title }}｜UNIGO X MOONSHOT</title><link rel="stylesheet" href="/style.css">
@@ -183,16 +198,110 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 {% for day, window in availability %}<p>{{ day }}　{{ window[0] }}–{{ window[1] }}</p>{% endfor %}
 </section>
 <section class="panel"><h2>新增課程</h2>
-<form method="post"><input type="hidden" name="action" value="create"><input type="hidden" name="id" value="{{ new_id }}">
+<form method="post" id="create-lesson"><input type="hidden" name="action" value="create"><input type="hidden" name="id" value="{{ new_id }}">
 <label>課程<select name="kind">{% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}</select></label>
 <label>場地<select name="court">{% for court in courts %}<option value="{{ loop.index0 }}">{{ court }}</option>{% endfor %}</select></label>
 <label>日期<input type="date" name="date" min="{{ today }}" required></label>
 <label>開始<input type="time" name="start" step="1800" required></label>
 <label>課程長度<select name="duration"><option value="1">1 小時</option><option value="2">2 小時</option></select></label>
 <label>排課頻率<select name="repeat"><option value="1">單堂</option><option value="4">每週同時段，共 4 堂</option></select></label>
-<label>學員手機<input name="phones" maxlength="350" placeholder="多人請用逗號分隔"></label>
-<p>一對一填 1 位、一對二填 2 位、團體課至少 1 位。彈性團班先開課，學員欄留空。</p>
+<fieldset class="wide" id="lesson-student-picker">
+<legend>學員</legend>
+<label>搜尋姓名或暱稱<input type="search" id="lesson-student-query" maxlength="60" autocomplete="off"></label>
+<label>搜尋結果<select id="lesson-student-results" disabled><option value="">請先輸入姓名</option></select></label>
+<div id="lesson-selected-students" aria-label="已選學員"></div>
+<p id="lesson-student-status" role="status"></p>
+</fieldset>
+<p>一對一選 1 位、一對二選 2 位、團體課至少 1 位。彈性團班可先開課。</p>
 <button class="primary">新增課程</button></form></section>
+<script>
+(() => {
+  const form = document.querySelector('#create-lesson');
+  const query = document.querySelector('#lesson-student-query');
+  const results = document.querySelector('#lesson-student-results');
+  const list = document.querySelector('#lesson-selected-students');
+  const status = document.querySelector('#lesson-student-status');
+  const selected = new Map();
+  let matches = [];
+  let requestNumber = 0;
+  let timer;
+  function renderSelected() {
+    list.replaceChildren();
+    for (const person of selected.values()) {
+      const row = document.createElement('p');
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = 'registry_student';
+      input.value = person.id;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = '移除';
+      remove.setAttribute('aria-label', '移除 '+person.label);
+      remove.addEventListener('click', () => {
+        selected.delete(person.id);
+        renderSelected();
+        query.focus();
+      });
+      row.append(input, document.createTextNode(person.label+' '), remove);
+      list.append(row);
+    }
+  }
+  query.addEventListener('keydown', event => {
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  query.addEventListener('input', () => {
+    clearTimeout(timer);
+    const current = ++requestNumber;
+    const text = query.value.trim();
+    matches = [];
+    results.replaceChildren(new Option(text ? '查詢中…' : '請先輸入姓名', ''));
+    results.disabled = true;
+    status.textContent = '';
+    if (!text) return;
+    timer = setTimeout(async () => {
+      try {
+        const response = await fetch('/staff/lesson-students', {
+          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({query:text})
+        });
+        const data = await response.json();
+        if (current !== requestNumber) return;
+        if (!response.ok) {
+          status.textContent = data.error;
+          results.replaceChildren(new Option('無法查詢學員', ''));
+          return;
+        }
+        matches = data;
+        results.replaceChildren(new Option(matches.length ? '選擇學員' : '找不到學員', ''));
+        for (const person of matches) results.add(new Option(person.label, person.id));
+        results.disabled = !matches.length;
+      } catch {
+        if (current === requestNumber) {
+          status.textContent = '暫時無法查詢學員。';
+          results.replaceChildren(new Option('無法查詢學員', ''));
+        }
+      }
+    }, 260);
+  });
+  results.addEventListener('change', () => {
+    const person = matches.find(entry => entry.id === results.value);
+    if (person) selected.set(person.id, person);
+    results.value = '';
+    renderSelected();
+  });
+  const kind = form.elements.kind;
+  function updatePicker() {
+    const picker = document.querySelector('#lesson-student-picker');
+    picker.hidden = kind.value === '彈性團班';
+    picker.disabled = picker.hidden;
+  }
+  kind.addEventListener('change', updatePicker);
+  for (const student of {{ selected_students | tojson }}) {
+    selected.set(student.sourceId, {id:student.sourceId, label:student.name});
+  }
+  renderSelected();
+  updatePicker();
+})();
+</script>
 <section class="panel coach-lessons"><h2>課表</h2>
 {% for lesson in lessons %}
 <article class="panel"><strong>{{ lesson.date }}　{{ lesson.kind }}</strong>
@@ -239,6 +348,42 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
             return redirect("/desk/lookup")
         return redirect("/" if can_open_desk else "/coach")
 
+    @app.post("/staff/lesson-students")
+    def lesson_students():
+        token = request.cookies.get(cookie)
+        desk_status, _ = desk_search(token, "")
+        if desk_status != 200:
+            status, coach = coach_access(token)
+            if coach is None:
+                return {"error": "請先登入有排課權限的工作台。"}, 503 if max(desk_status, status) >= 500 else 403
+        body = request.get_json(silent=True)
+        query = body.get("query") if isinstance(body, dict) else None
+        if not isinstance(query, str) or not 0 < len(query.strip()) <= 60:
+            return {"error": "請輸入姓名或暱稱。"}, 400
+        url = os.environ.get("DATABASE_URL")
+        if not url:
+            return {"error": "暫時無法查詢學員。"}, 503
+        query = query.strip().lower()
+        try:
+            with booking_store(None, url) as (db, _, _, _):
+                rows = db.execute("""
+                    select source_id, record ->> 'name', record ->> 'nickname', right(phone_raw, 4)
+                    from unigo_members.imported_members
+                    where coalesce(record ->> 'name', '') <> ''
+                      and (strpos(lower(record ->> 'name'), %s) > 0
+                           or strpos(lower(record ->> 'nickname'), %s) > 0)
+                    order by (lower(record ->> 'name')=%s) desc, record ->> 'name', source_id
+                    limit 15
+                """, (query, query, query)).fetchall()
+        except DatabaseError:
+            return {"error": "暫時無法查詢學員。"}, 503
+        return [
+            {"id": source_id, "label": " · ".join(filter(None, (
+                name, nickname if nickname != name else "", f"手機末四碼 {suffix}" if suffix else "",
+            )))}
+            for source_id, name, nickname, suffix in rows
+        ]
+
     @app.route("/desk/student-scheduling", methods=["GET", "POST"])
     @app.route("/coach", methods=["GET", "POST"])
     def coach_workspace():
@@ -271,6 +416,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
         charge_coach = coach_access(token)[1] if can_open_desk else coach
         can_charge = charge_coach is not None
         tickets_by_lesson = {}
+        selected_students = []
         notice = "已儲存。" if request.args.get("saved") == "1" else ""
         error = None
         try:
@@ -284,10 +430,14 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                     previous = booking_snapshots(state["items"])
                     values = request.form.to_dict()
                     if values.get("action") == "create":
-                        students = resolve_students(db, values.get("phones", ""))
-                        if students is None:
-                            error = "有學員手機重複、找不到會員或對應多筆資料，請確認後再排課。"
+                        if "phones" in values and not request.form.getlist("registry_student"):
+                            students = resolve_students(db, values["phones"])
                         else:
+                            students = resolve_selected_students(db, request.form.getlist("registry_student"))
+                        if students is None:
+                            error = "學員選擇已變更，請重新搜尋並選擇。"
+                        else:
+                            selected_students = students
                             values["registry_students"] = students
                     if not error and values.get("action") == "charge":
                         actor = charge_actor(token) if can_charge else None
@@ -343,7 +493,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                                       today=now.date().isoformat(), now=now.strftime("%Y-%m-%dT%H:%M"),
                                       courts=COURTS, lessons=lessons, availability=availability,
                                       desk=can_open_desk, coach=coach, coaches=COACHES,
-                                      embedded=embedded, schedule_path=request.path, tickets_by_lesson=tickets_by_lesson,
+                                      embedded=embedded, schedule_path=request.path, tickets_by_lesson=tickets_by_lesson, selected_students=selected_students,
                                       kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4())
         return render_template_string(PAGE, title="教練課表", body=Markup(body), embedded=embedded), (
             400 if error else 200
