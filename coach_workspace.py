@@ -106,20 +106,34 @@ def create_lesson_series(state, coach, values, now):
     repeat = values.get("repeat", "1")
     if repeat == "1":
         return update_coach_schedule(state, coach, values, now)
-    if repeat != "4":
-        return "請選擇有效的排課頻率。"
+
     try:
-        start = date.fromisoformat(values.get("date", ""))
+        start_text = values.get("date", "")
+        start = date.fromisoformat(start_text)
+        if start.isoformat() != start_text:
+            raise ValueError
         root = UUID(values.get("id", ""))
-        days = [start + timedelta(weeks=week) for week in range(4)]
+        if repeat == "4":
+            dates = [(start + timedelta(weeks=week)).isoformat() for week in range(4)]
+        elif repeat == "custom":
+            dates = [start_text, *values.get("extra_dates", [])]
+            if len(dates) < 2 or len(set(dates)) != len(dates):
+                return "請選至少兩個不同的日期。"
+            if any(date.fromisoformat(day).isoformat() != day for day in dates):
+                raise ValueError
+        else:
+            return "請選擇有效的排課方式。"
     except (ValueError, OverflowError):
-        return "請選擇有效的開始日期。"
+        return "請確認所有排課日期。"
+
     staged = dict(state, items=list(state["items"]))
-    for week, day in enumerate(days):
-        booking_id = str(root if week == 0 else uuid5(root, str(week)))
-        error = update_coach_schedule(staged, coach, dict(values, date=day.isoformat(), id=booking_id), now)
+    for index, day in enumerate(dates):
+        # Keep the old weekly IDs so re-submitting an earlier batch cannot create a duplicate.
+        key = str(index) if repeat == "4" else day
+        booking_id = str(root if index == 0 else uuid5(root, key))
+        error = update_coach_schedule(staged, coach, dict(values, date=day, id=booking_id), now)
         if error:
-            return f"{day.isoformat()}：{error}本次固定課程尚未新增。"
+            return f"{day}：{error}本次課程尚未新增。"
     state["items"] = staged["items"]
     return None
 
@@ -199,12 +213,21 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 </section>
 <section class="panel"><h2>新增課程</h2>
 <form method="post" id="create-lesson"><input type="hidden" name="action" value="create"><input type="hidden" name="id" value="{{ new_id }}">
-<label>課程<select name="kind">{% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}</select></label>
-<label>場地<select name="court">{% for court in courts %}<option value="{{ loop.index0 }}">{{ court }}</option>{% endfor %}</select></label>
-<label>日期<input type="date" name="date" min="{{ today }}" required></label>
-<label>開始<input type="time" name="start" step="1800" required></label>
-<label>課程長度<select name="duration"><option value="1">1 小時</option><option value="2">2 小時</option></select></label>
-<label>排課頻率<select name="repeat"><option value="1">單堂</option><option value="4">每週同時段，共 4 堂</option></select></label>
+<label>課程<select name="kind">{% for kind in kinds %}<option{% if draft.kind == kind %} selected{% endif %}>{{ kind }}</option>{% endfor %}</select></label>
+<label>場地<select name="court">{% for court in courts %}<option value="{{ loop.index0 }}"{% if draft.court == loop.index0|string %} selected{% endif %}>{{ court }}</option>{% endfor %}</select></label>
+<label>排課<select name="repeat">
+<option value="1">單堂</option>
+<option value="custom"{% if draft.repeat == 'custom' %} selected{% endif %}>自選多個日期</option>
+<option value="4"{% if draft.repeat == '4' %} selected{% endif %}>每週同時段，共 4 堂</option>
+</select></label>
+<label>日期<input type="date" name="date" min="{{ today }}" value="{{ draft.date | default('') }}" required></label>
+<fieldset class="wide" id="lesson-extra-dates" hidden disabled>
+<legend>其他上課日期</legend>
+<div id="lesson-date-list"></div>
+<button type="button" id="lesson-add-date">加入日期</button>
+</fieldset>
+<label>開始<input type="time" name="start" step="1800" value="{{ draft.start | default('') }}" required></label>
+<label>課程長度<select name="duration"><option value="1">1 小時</option><option value="2"{% if draft.duration == '2' %} selected{% endif %}>2 小時</option></select></label>
 <fieldset class="wide" id="lesson-student-picker">
 <legend>學員</legend>
 <label>搜尋姓名或暱稱<input type="search" id="lesson-student-query" maxlength="60" autocomplete="off"></label>
@@ -217,6 +240,41 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 <script>
 (() => {
   const form = document.querySelector('#create-lesson');
+  const extraDates = document.querySelector('#lesson-extra-dates');
+  const dateList = document.querySelector('#lesson-date-list');
+  const addDateButton = document.querySelector('#lesson-add-date');
+  function addDate(value = '') {
+    const row = document.createElement('div');
+    const label = document.createElement('label');
+    label.textContent = '上課日期';
+    const input = document.createElement('input');
+    input.type = 'date';
+    input.name = 'extra_date';
+    input.min = form.elements.date.min;
+    input.value = value;
+    input.required = true;
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '移除日期';
+    remove.addEventListener('click', () => {
+      row.remove();
+      if (!dateList.children.length) addDate();
+      addDateButton.focus();
+    });
+    label.append(input);
+    row.append(label, remove);
+    dateList.append(row);
+    return input;
+  }
+  function updateDateMode() {
+    extraDates.hidden = form.elements.repeat.value !== 'custom';
+    extraDates.disabled = extraDates.hidden;
+    if (!extraDates.hidden && !dateList.children.length) addDate();
+  }
+  for (const value of {{ draft.extra_dates | default([]) | tojson }}) addDate(value);
+  addDateButton.addEventListener('click', () => addDate().focus());
+  form.elements.repeat.addEventListener('change', updateDateMode);
+  updateDateMode();
   const query = document.querySelector('#lesson-student-query');
   const results = document.querySelector('#lesson-student-results');
   const list = document.querySelector('#lesson-selected-students');
@@ -417,6 +475,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
         can_charge = charge_coach is not None
         tickets_by_lesson = {}
         selected_students = []
+        draft = {}
         notice = "已儲存。" if request.args.get("saved") == "1" else ""
         error = None
         try:
@@ -430,6 +489,8 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                     previous = booking_snapshots(state["items"])
                     values = request.form.to_dict()
                     if values.get("action") == "create":
+                        values["extra_dates"] = request.form.getlist("extra_date")
+                        draft = values
                         if "phones" in values and not request.form.getlist("registry_student"):
                             students = resolve_students(db, values["phones"])
                         else:
@@ -494,7 +555,7 @@ def register_staff_workspace(app, cookie, desk_search, coach_access, charge_acto
                                       courts=COURTS, lessons=lessons, availability=availability,
                                       desk=can_open_desk, coach=coach, coaches=COACHES,
                                       embedded=embedded, schedule_path=request.path, tickets_by_lesson=tickets_by_lesson, selected_students=selected_students,
-                                      kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4())
+                                      kinds=("一對一", "一對二", "團體課", "彈性團班"), new_id=uuid4(), draft=draft)
         return render_template_string(PAGE, title="教練課表", body=Markup(body), embedded=embedded), (
             400 if error else 200
         )
