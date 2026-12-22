@@ -1800,7 +1800,8 @@ function renderRegistryMatches(query,list,detail) {
   history.append(historyLabel);
   panel.append(history);
   const bookings=state.items.filter(item=>item.registryMember===owner).slice().reverse();
-  if(!bookings.length) history.append(document.createTextNode('目前沒有預約紀錄。'));
+  const legacyBookings=Array.isArray(selected.legacy_booking_history)?selected.legacy_booking_history:[];
+  if(!bookings.length&&!legacyBookings.length) history.append(document.createTextNode('目前沒有預約紀錄。'));
   for(const item of bookings) {
     const row=document.createElement('div');
     row.className='row';
@@ -1816,18 +1817,33 @@ function renderRegistryMatches(query,list,detail) {
     }
     history.append(row);
   }
+  for(const item of legacyBookings.slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt))) {
+    const row=document.createElement('p');
+    row.className='row';
+    row.textContent=item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+item.kind+
+      ' · '+item.historicalStatus+' · 歷史紀錄';
+    history.append(row);
+  }
   const checkout=document.createElement('details');
   const checkoutLabel=document.createElement('summary');
   checkoutLabel.textContent='結帳紀錄';
   checkout.append(checkoutLabel);
   panel.append(checkout);
   const orders=state.checkoutOrders.filter(order=>order.registryMember===owner).slice().reverse();
-  if(!orders.length) checkout.append(document.createTextNode('目前沒有結帳紀錄。'));
+  const legacyOrders=Array.isArray(selected.legacy_checkout_history)?selected.legacy_checkout_history:[];
+  if(!orders.length&&!legacyOrders.length) checkout.append(document.createTextNode('目前沒有結帳紀錄。'));
   for(const order of orders) {
     const row=document.createElement('p');
     row.className='row';
     row.textContent=order.createdAt.slice(0,10)+' · '+order.ids.map(ticketName).join('、')+
       ' · '+money(order.total)+' · '+orderStatus(order);
+    checkout.append(row);
+  }
+  for(const order of legacyOrders.slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt))) {
+    const row=document.createElement('p');
+    row.className='row';
+    row.textContent=order.createdAt.slice(0,10)+' · '+order.historicalDetail+' · '+money(order.total)+
+      ' · '+order.historicalStatus+' · 歷史紀錄';
     checkout.append(row);
   }
   return true;

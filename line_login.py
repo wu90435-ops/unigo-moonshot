@@ -69,6 +69,12 @@ def member_portal(member, bookings, orders, logout):
     charged_ids = {entry.get("lesson_id") for entry in charges}
     booking_rows = []
     for item in bookings:
+        if item.get("historicalStatus"):
+            title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
+            clock = str(item.get("createdAt") or "")[11:16]
+            status = member_value(item["historicalStatus"])
+            booking_rows.append(f'<strong>{title}</strong><p>{member_value(clock)} · {status} · 歷史紀錄</p>')
+            continue
         court = item.get("court")
         court_name = courts[court] if isinstance(court, int) and 0 <= court < len(courts) else court
         title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
@@ -83,8 +89,13 @@ def member_portal(member, bookings, orders, logout):
         date = str(order.get("createdAt") or "")[:10]
         total = order.get("total")
         amount = f"NT$ {total:,.0f}" if isinstance(total, (int, float)) else member_value(total)
-        status = "已收款" if order.get("confirmedAt") else "待確認匯款"
-        order_rows.append(f'<strong>{member_value(date)} · {amount}</strong><p>{status}</p>')
+        if order.get("historicalStatus"):
+            detail = member_value(order.get("historicalDetail"))
+            status = member_value(order["historicalStatus"])
+            order_rows.append(f'<strong>{member_value(date)} · {amount}</strong><p>{detail} · {status} · 歷史紀錄</p>')
+        else:
+            status = "已收款" if order.get("confirmedAt") else "待確認匯款"
+            order_rows.append(f'<strong>{member_value(date)} · {amount}</strong><p>{status}</p>')
 
     usage_rows = [
         f'<strong>{member_value(entry.get("lesson_date"))} · 扣 1 堂</strong>'
@@ -151,7 +162,7 @@ def member_portal(member, bookings, orders, logout):
     )
 
 
-def member_history(db, source_id):
+def member_history(db, source_id, member):
     bookings, orders = [], []
     records = db.execute("""
         select collection.kind, entry.value
@@ -178,6 +189,10 @@ def member_history(db, source_id):
             bookings.append(record)
         else:
             orders.append(record)
+    bookings.extend(member.get("legacy_booking_history") or [])
+    orders.extend(member.get("legacy_checkout_history") or [])
+    bookings.sort(key=lambda item: (item.get("date",""), item.get("start",0)), reverse=True)
+    orders.sort(key=lambda item: item.get("createdAt",""), reverse=True)
     return bookings, orders
 
 
@@ -196,7 +211,7 @@ def member_line():
                 where s.session_token=%s and s.expires_at > now()
             """, (token,)).fetchone()
             if row and row[0]:
-                bookings, orders = member_history(db, row[3])
+                bookings, orders = member_history(db, row[3], row[0])
     except DatabaseError:
         return message("暫時無法讀取會員資料。", 503)
     if not row:

@@ -315,14 +315,15 @@ def booking():
             if view == "history":
                 history = []
                 if linked:
-                    records, _ = member_history(db, source_id)
+                    records, _ = member_history(db, source_id, member)
                     for item in sorted(records, key=lambda item: (item["date"], item["start"]), reverse=True):
                         court = item.get("court")
                         history.append(dict(date=item["date"], kind=item["kind"],
-                                            court=COURTS[court] if type(court) is int and 0 <= court < len(COURTS) else "—",
+                                            court="歷史紀錄" if item.get("historicalStatus") else
+                                            COURTS[court] if type(court) is int and 0 <= court < len(COURTS) else "—",
                                             start=clock(item["start"]), end=clock(item["end"]),
-                                            status="已取消" if item.get("cancelledAt") or item.get("memberCancelledFlex")
-                                            else "已預約" if begins(item) > now else "時段已結束"))
+                                            status=item.get("historicalStatus") or ("已取消" if item.get("cancelledAt") or item.get("memberCancelledFlex")
+                                            else "已預約" if begins(item) > now else "時段已結束")))
                 return render_template_string(PAGE, **{**context, "member": bool(linked), "history": history})
             version, data = row
             state = json.loads(data)
