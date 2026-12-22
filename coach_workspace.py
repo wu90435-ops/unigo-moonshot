@@ -81,7 +81,9 @@ def update_coach_schedule(state, coach, values, now):
     start = hours + minutes / 60
     end = start + duration
     window = state.get("availability", {}).get(f"{coach}/{day}")
-    if action == "reschedule" and booking.get("flexEnrollments") and (
+    if action == "reschedule" and (booking.get("flexEnrollments") or any(
+        not entry.get("cancelled") for entry in booking.get("registryFlex", [])
+    )) and (
         day != booking["date"] or start != booking["start"]
     ):
         return "這堂彈性團班已有學員預約，請先由櫃檯確認學員安排。"

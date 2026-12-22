@@ -111,6 +111,9 @@ def group_cancellation(state, path, body):
         for entry in item.get("flexEnrollments", []):
             if not entry.get("cancelledAt"):
                 cancel_flex_enrollment(item, entry, balance, now, True)
+        for enrollment in item.get("registryFlex", []):
+            if not enrollment.get("cancelled"):
+                enrollment.update(cancelled=now.isoformat(timespec="seconds"), refunded=True)
         item.update(cancelledAt=now.isoformat(timespec="seconds"), cancellationReason="未成班")
         return 200, None
     member = body.get("member")
@@ -157,7 +160,7 @@ def flex_action(state, path, body):
         return 200, None
     if member in roster:
         return 200, None
-    if len(roster) >= min(item["capacity"], 4):
+    if len(roster) + len(item.get("registryStudents") or []) >= min(item["capacity"], 4):
         return 409, "名額已滿。"
     spent = {}
     for session in state["items"]:
@@ -289,7 +292,8 @@ def validate_schedule(items, existing_items):
                     or type(students[0]) is not int or not 0 <= students[0] < 3
                     or any(charged not in students for charged in item.get("charged", []))):
                 return False
-        if (item.get("flexEnrollments", []) != previous.get("flexEnrollments", [])
+        if (item.get("registryFlex", []) != previous.get("registryFlex", [])
+                or item.get("flexEnrollments", []) != previous.get("flexEnrollments", [])
                 or item.get("groupAbsences", []) != previous.get("groupAbsences", [])):
             return False
         if item.get("groupAbsences") and (item.get("kind") != "團體課" or any(
@@ -303,13 +307,14 @@ def validate_schedule(items, existing_items):
             if (type(capacity) is not int or not 1 <= capacity <= 100
                     or (capacity > 4 and capacity != previous.get("capacity"))
                     or not isinstance(roster, list)
-                    or roster != previous.get("students", []) or len(roster) > capacity):
+                    or roster != previous.get("students", [])
+                    or len(roster) + len(item.get("registryStudents") or []) > capacity):
                 return False
             try:
                 date.fromisoformat(item["date"])
             except ValueError:
                 return False
-        if previous.get("flexEnrollments") and (
+        if (previous.get("flexEnrollments") or previous.get("registryFlex")) and (
                 item.get("kind") != "彈性團班" or item.get("cancelledAt") != previous.get("cancelledAt")
                 or any(item[key] != previous[key] for key in ("date", "start", "end"))):
             return False
@@ -340,7 +345,7 @@ def validate_schedule(items, existing_items):
                         return False
                 continue
             return False
-    return all(item["id"] in ids or not (item.get("flexEnrollments") or item.get("groupAbsences")
+    return all(item["id"] in ids or not (item.get("flexEnrollments") or item.get("registryFlex") or item.get("groupAbsences")
                                          or item.get("cancellationReason") == "未成班") for item in existing_items)
 
 
@@ -350,7 +355,8 @@ BOOKING_KINDS = {"場租", "一對一", "一對二", "團體課", "彈性團班"
 def booking_snapshots(items):
     keys = ("id", "kind", "date", "court", "start", "end", "member", "students", "coach",
             "payment", "planId", "pairRepresentative", "cost", "refundedPoints", "cancelledAt", "cancellationReason",
-            "groupAbsences", "flexEnrollments", "charged", "registryMember", "registryTicket", "registryName", "registryStudents")
+            "groupAbsences", "flexEnrollments", "charged", "registryMember", "registryTicket", "registryName",
+            "registryStudents", "registryFlex")
     return {item["id"]: {key: item[key] for key in keys if key in item}
             for item in items if item.get("kind") in BOOKING_KINDS}
 

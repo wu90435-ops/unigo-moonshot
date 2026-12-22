@@ -48,14 +48,14 @@ def extend_ticket_expiry(member, index, expected, expiry, reason, now):
     return 200, None
 
 
-def apply_member_booking(state, member, source_id, body, now):
+def apply_member_booking(state, member, source_id, body, now, *, self_service=False):
     try:
         booking_id = str(UUID(str(body["id"])))
     except (KeyError, ValueError):
         return 400, "預約編號有誤。"
     items = state["items"]
     existing = next((item for item in items if item["id"] == booking_id), None)
-    if existing and existing.get("registryMember") != source_id:
+    if existing and (existing.get("registryMember") != source_id or existing.get("kind") != "場租"):
         return 409, "預約編號已使用。"
 
     if body.get("action") == "cancel":
@@ -92,6 +92,8 @@ def apply_member_booking(state, member, source_id, body, now):
     end = start + hours
     if day.weekday() == 6 or not opening <= start < end <= closing:
         return 409, "請選擇球道營業時間內的整點時段。"
+    if self_service and datetime.combine(day, time(start), TAIPEI) <= now:
+        return 409, "請選擇尚未開始的時段。"
     ticket = member["tickets"][index]
     expiry = ticket_days(ticket)
     if expiry is None or day > expiry:
@@ -104,12 +106,12 @@ def apply_member_booking(state, member, source_id, body, now):
         return 409, "這張計次券的剩餘次數不足。"
     if any(not item.get("cancelledAt") and item["date"] == day.isoformat()
            and item["court"] == court and start < item["end"] and end > item["start"]
-           and item["kind"] != "暫停自助預約" for item in items):
+           and (self_service or item["kind"] != "暫停自助預約") for item in items):
         return 409, "所選球道已有排程，請改選時段。"
     ticket["remaining"] = str(balance - hours)
     items.append(dict(id=booking_id, kind="場租", date=day.isoformat(), court=court, start=start, end=end,
                       registryMember=source_id, registryTicket=index, registryName=member["name"],
-                      cost=hours, payment="registry-ticket", bookingSource="desk",
+                      cost=hours, payment="registry-ticket", bookingSource="member" if self_service else "desk",
                       recordedAt=now.isoformat(timespec="seconds")))
     return 200, None
 

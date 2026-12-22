@@ -73,7 +73,7 @@ def member_portal(member, bookings, orders, logout):
         court_name = courts[court] if isinstance(court, int) and 0 <= court < len(courts) else court
         title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
         time_range = f'{member_value(item.get("start"))}–{member_value(item.get("end"))}'
-        status = "已取消" if item.get("cancelledAt") else "已預約"
+        status = "已取消" if item.get("cancelledAt") or item.get("memberCancelledFlex") else "已預約"
         if item.get("id") in charged_ids:
             status += " · 已扣 1 堂"
         booking_rows.append(f'<strong>{title}</strong><p>{time_range} · {member_value(court_name)} · {status}</p>')
@@ -143,8 +143,8 @@ def member_portal(member, bookings, orders, logout):
         '</style><main class="member-portal"><div class="member-header"><div>'
         '<span>UNIGO X MOONSHOT</span><h1>會員中心</h1></div>' + logout +
         '</div><a class="member-booking" href="/member/shop">購買課程與會員方案</a>'
-        '<a class="member-booking" href="https://line.me/R/ti/p/%40ngk7809v">'
-        '預約服務<span>使用官方 LINE</span></a>'
+        '<a class="member-booking" href="/member/booking">'
+        '預約服務<span>彈性團班與球位</span></a>'
         '<div class="member-grid">' + cards + '</div></main></html>',
         mimetype="text/html",
         headers={"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
@@ -164,11 +164,20 @@ def member_history(db, source_id):
             (collection.kind='items' and exists (
                 select 1 from jsonb_array_elements(coalesce(entry.value -> 'registryStudents', '[]'::jsonb)) student
                 where student ->> 'sourceId' = %s
+            )) or (collection.kind='items' and exists (
+                select 1 from jsonb_array_elements(coalesce(entry.value -> 'registryFlex', '[]'::jsonb)) enrollment
+                where enrollment ->> 'source' = %s
             )))
         order by collection.kind, entry.position desc
-    """, (source_id, source_id))
+    """, (source_id, source_id, source_id))
     for kind, record in records:
-        (bookings if kind == "items" else orders).append(record)
+        if kind == "items":
+            own = [entry for entry in record.get("registryFlex", []) if entry["source"] == source_id]
+            if own and own[-1].get("cancelled"):
+                record["memberCancelledFlex"] = True
+            bookings.append(record)
+        else:
+            orders.append(record)
     return bookings, orders
 
 

@@ -21,9 +21,11 @@ from line_login import (
 )
 
 from member_shop import shop
+from member_reservations import reservations
 
 app = Flask(__name__, static_folder=None)
 app.register_blueprint(shop)
+app.register_blueprint(reservations)
 app.register_blueprint(line_login)
 app.config["MAX_CONTENT_LENGTH"] = 500000
 

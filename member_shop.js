@@ -218,7 +218,6 @@ const shopFront = document.getElementById('member-front');
 const shopStatus = document.getElementById('shop-status');
 const shopStorageKey = 'unigo-member-shop-cart';
 const shopPages = {home: '主頁', tickets: '票卡', booking: '預約', cart: '購物車'};
-const officialLine = 'https://line.me/R/ti/p/%40ngk7809v';
 
 function selectedShopPage() {
   const search = new URLSearchParams(location.search);
@@ -281,14 +280,14 @@ function renderShop() {
         '</ul></details>').join('') + '</div></section>' +
       '<section><h2>課程</h2><div class="member-grid">' + courseTypes.map(course =>
         '<article class="panel"><h3>' + course.name.replace('票卡', '') + '</h3><p>' +
-        (course.id === 'flexible' ? '請透過官方 LINE 詢問時段。每次預約使用月費方案 1 堂或扣 9 點。' : course.rule) +
+        (course.id === 'flexible' ? '可從「預約」查看時段並報名。每次使用月費方案 1 堂或扣 9 點。' : course.rule) +
         '</p></article>').join('') + '</div></section>';
     return;
   }
   if (shopPage === 'booking') {
     shopFront.innerHTML = '<section class="panel"><h2>預約球位或課程</h2>' +
-      '<p>請透過官方 LINE 詢問可預約的場地和課程時段。</p>' +
-      '<p><a href="' + officialLine + '">前往官方 LINE 預約</a></p>' +
+      '<p><a href="/member/booking?view=flex">查看時段與預約彈性團班</a></p>' +
+      '<p><a href="/member/booking?view=rental">查看空位與預約球位</a></p>' +
       '<p><a href="/member/line">登入會員中心查看預約紀錄</a></p></section>';
     return;
   }
