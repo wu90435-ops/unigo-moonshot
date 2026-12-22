@@ -195,6 +195,8 @@ function ticketCatalog() {
       return '<details class="panel ticket-card"><summary><strong>'+name+(membership?'':' '+amount)+'</strong><span>'+money(price)+'</span></summary>'+
       intro+facts+(membership?'<p class="hint membership-ticket-note">備註：包含 '+amount+' 練習時數。</p>':'')+terms+
       (ticketAccount(id)==='rental'?rentalPurchaseNotice:
+        '<p role="status" data-cart-feedback style="color:#b42318;font-weight:700">'+
+        (shopCart.includes(id)?'已成功加入購物車':'')+'</p>'+
         '<button type="button" class="primary" data-cart-add="'+id+'">加入購物車</button>')+'</details>';
     }).join('')+'</div></section>').join('');
 }
@@ -355,13 +357,14 @@ document.addEventListener('click', async event => {
     renderShop();
     window.scrollTo(0, 0);
   } else if (cartAdd && ticketsById.has(cartAdd) && ticketAccount(cartAdd) === 'courses') {
-    if (!shopCart.includes(cartAdd)) {
+    const alreadyAdded = shopCart.includes(cartAdd);
+    if (!alreadyAdded) {
       shopCart.push(cartAdd);
       shopOrderId = null;
       shopReceipt = null;
       saveShopCart();
     }
-    shopStatus.textContent = '已加入購物車。';
+    button.previousElementSibling.textContent = alreadyAdded ? '這項課程已在購物車' : '已成功加入購物車';
   } else if (cartRemove) {
     shopCart = shopCart.filter(id => id !== cartRemove);
     shopOrderId = null;
