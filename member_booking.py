@@ -8,6 +8,9 @@ from uuid import UUID
 from server import TAIPEI
 
 
+MEMBER_COURT_RATES = {0: 1, 1: 1, 2: 3}
+
+
 def ticket_days(ticket):
     label = str(ticket.get("ticket", "")).strip()
     if not re.fullmatch(r"(?:20|40|60|100)\s*小時\s*/\s*一年(?:半)?", label):
@@ -86,8 +89,10 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return 400, "請確認球道、日期、時段和票券。"
-    if court not in (0, 1):
-        return 409, "這張計次券僅可用於 1F-1、1F-2。"
+    rates = MEMBER_COURT_RATES if self_service else {0: 1, 1: 1}
+    if court not in rates:
+        return 409, "所選場地不適用這張計次券。"
+    cost = hours * rates[court]
     opening, closing = (11, 19) if day.weekday() == 5 else (13, 21)
     end = start + hours
     if day.weekday() == 6 or not opening <= start < end <= closing:
@@ -102,16 +107,16 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
         balance = int(ticket["remaining"])
     except (KeyError, TypeError, ValueError):
         return 409, "這張券的剩餘次數需要核對。"
-    if balance < hours:
+    if balance < cost:
         return 409, "這張計次券的剩餘次數不足。"
     if any(not item.get("cancelledAt") and item["date"] == day.isoformat()
            and item["court"] == court and start < item["end"] and end > item["start"]
            and (self_service or item["kind"] != "暫停自助預約") for item in items):
         return 409, "所選球道已有排程，請改選時段。"
-    ticket["remaining"] = str(balance - hours)
+    ticket["remaining"] = str(balance - cost)
     items.append(dict(id=booking_id, kind="場租", date=day.isoformat(), court=court, start=start, end=end,
                       registryMember=source_id, registryTicket=index, registryName=member["name"],
-                      cost=hours, payment="registry-ticket", bookingSource="member" if self_service else "desk",
+                      cost=cost, payment="registry-ticket", bookingSource="member" if self_service else "desk",
                       recordedAt=now.isoformat(timespec="seconds")))
     return 200, None
 
