@@ -20,7 +20,10 @@ from line_login import (
     revoke_staff_line_session, staff_line_permissions,
 )
 
+from member_shop import shop
+
 app = Flask(__name__, static_folder=None)
+app.register_blueprint(shop)
 app.register_blueprint(line_login)
 app.config["MAX_CONTENT_LENGTH"] = 500000
 

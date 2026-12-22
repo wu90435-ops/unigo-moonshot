@@ -2269,7 +2269,9 @@ function renderOrders() {
           '<p class="hint" data-pair-search-empty role="status" hidden>找不到符合姓名的學員。</p>':'')+
           '<button type="button" class="primary" data-issue-courses="'+order.id+'">'+
           (needsPair?'發放一對二票卡':'發放票卡')+'</button></div>':'';
-      const adultStartForm=order.courseIssuedAt&&order.ids.includes('adult-group')
+      const adultStartForm=order.source==='member-shop'
+        ?'<p>正式會員訂單，請於收款後核對會員與應發課券。</p>'
+        :order.courseIssuedAt&&order.ids.includes('adult-group')
         ?'<form class="adult-start" data-order="'+order.id+'" novalidate><label>成人團班首次上課日期（可先填預定日期）'+
           '<input type="date" name="firstClass" value="'+(adultStartDrafts.get(order.id)??order.adultFirstClass??'')+'" required></label>'+
           '<button type="submit" class="primary">儲存首次上課日期</button>'+

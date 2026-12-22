@@ -648,10 +648,13 @@ class Handler(BaseHTTPRequestHandler):
 
                 points = sum(RENTAL_PACKS[item][0] for item in order["ids"] if item in RENTAL_PACKS)
                 manual_items = [item for item in order["ids"] if item not in RENTAL_PACKS]
-                state["points"][order["member"]] += points
+                registry_order = order.get("source") == "member-shop"
+                if not registry_order:
+                    state["points"][order["member"]] += points
                 order.update(confirmedAt=datetime.now(TAIPEI).isoformat(timespec="seconds"),
-                             confirmedBy="試用櫃檯", receivedAmount=amount, paymentMethod=method,
-                             issuedPoints=points, pendingItems=manual_items)
+                             confirmedBy="櫃檯" if registry_order else "試用櫃檯",
+                             receivedAmount=amount, paymentMethod=method, issuedPoints=points,
+                             pendingItems=[] if registry_order else manual_items)
                 if method == "transfer":
                     order["transferLastFive"] = last_five
             elif self.path == "/api/orders/issue-top-up":
@@ -678,6 +681,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(404, {"error": "查無訂單。"})
                 if not order.get("confirmedAt"):
                     return self.reply(409, {"error": "請先確認收款。"})
+                if order.get("source") == "member-shop":
+                    return self.reply(409, {"error": "此訂單請依正式會員的課券流程處理。"})
                 if order.get("courseIssuedAt"):
                     return self.reply(200, {"version": version, "state": state})
                 pending = order.get("pendingItems", [])
@@ -754,7 +759,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
                        (version, json.dumps(state, ensure_ascii=False)))
             db.commit()
-        self.reply(200, {"version": version, "state": state})
+        return self.reply(200, {"version": version, "state": state})
 
 
 if __name__ == "__main__":
