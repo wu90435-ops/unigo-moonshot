@@ -1,3 +1,44 @@
+const courseTypes=[
+  {id:'private',name:'一對一票卡',rule:'教練一對一指導，依你的程度和目標安排練習，從基本動作到揮桿調整，給你個別回饋。下單前，請先透過官方 LINE 詢問課程安排。'},
+  {id:'pair',name:'一對二票卡',rule:'兩位學員由同一位教練指導，可和朋友一起練習。教練會依兩人的程度安排練習，並分別給予動作與揮桿回饋。下單前，請先透過官方 LINE 詢問課程安排。'},
+  {id:'group',name:'成人團班',rule:'跟著固定班級定期上課，由教練依學員進度安排練習，逐步打好基本動作和揮桿基礎。報名前，請先透過官方 LINE 詢問開班時段。'},
+  {id:'flexible',name:'彈性團班',rule:'想依自己的行程安排練習，可以到「預約 → 每日課程」選擇有空位的時段。教練由 UNIGO 統一安排，每次預約使用月費方案 1 堂或扣 9 點。'}
+];
+
+const coachProfiles = [
+  {
+    name:'蔡叢宇',
+    credentials:[
+      '中華民國高爾夫協會A級教練證',
+      '台灣TPGA職業高爾夫 職業選手',
+      'UNIGO認證A級專業教練',
+      'TRACKMAN認證教練',
+      'TPI高爾夫認證',
+      '國立體育大學生物力學與動作診斷 碩士',
+      '前國家代表隊選手'
+    ]
+  },
+  {
+    name:'黃震宇',
+    credentials:[
+      '中華民國高爾夫協會A級教練證',
+      '中華民國高爾夫協會C級教練證',
+      'UNIGO認證A級專業教練',
+      'TRACKMAN認證教練',
+      'TPI高爾夫認證'
+    ]
+  },
+  {
+    name:'Lenna',
+    credentials:[
+      '中華民國高爾夫協會C級教練證',
+      'UNIGO認證C級專業教練',
+      'TPI高爾夫認證',
+      '體適能C級教練'
+    ]
+  }
+];
+
 const ticketGroups=[
   ['教練課', '', [
     ['private-cong','叢宇教練一對一','10 堂','1 點','6 個月',30000],
@@ -174,7 +215,17 @@ function checkoutPaymentDetails() {
 const shopFront = document.getElementById('member-front');
 const shopStatus = document.getElementById('shop-status');
 const shopStorageKey = 'unigo-member-shop-cart';
-let shopPage = new URLSearchParams(location.search).has('cart') ? 'cart' : 'tickets';
+const shopPages = {home: '主頁', tickets: '票卡', booking: '預約', cart: '購物車'};
+const officialLine = 'https://line.me/R/ti/p/%40ngk7809v';
+
+function selectedShopPage() {
+  const search = new URLSearchParams(location.search);
+  if (search.has('cart')) return 'cart';
+  const view = search.get('view');
+  return Object.hasOwn(shopPages, view) ? view : 'tickets';
+}
+
+let shopPage = selectedShopPage();
 let shopCart = [];
 let shopOrderId = null;
 let shopReceipt = null;
@@ -208,11 +259,37 @@ function shopTerms() {
 }
 
 function renderShop() {
-  document.getElementById('title').textContent = shopPage === 'cart' ? '購物車' : '票卡';
+  const title = shopPage === 'home' ? 'UNIGO X MOONSHOT' : shopPages[shopPage];
+  document.getElementById('title').textContent = title;
+  document.title = shopPages[shopPage] + '｜UNIGO X MOONSHOT';
   document.querySelectorAll('[data-shop-page]').forEach(button => {
     if (button.dataset.shopPage === shopPage) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
+  if (shopPage === 'home') {
+    shopFront.innerHTML =
+      '<section class="panel member-intro"><div><h2>預約球位與教練課</h2>' +
+      '<p>了解場地與課程，選擇適合你的票卡。</p></div><div class="member-actions">' +
+      '<button type="button" data-shop-page="booking">預約服務</button>' +
+      '<button type="button" class="primary" data-shop-page="tickets">查看票卡</button></div></section>' +
+      '<section><h2>授課師資</h2><div class="member-grid coaches">' +
+      coachProfiles.map(({name, credentials}) =>
+        '<details class="panel coach-card"><summary class="coach-heading"><strong>' + name +
+        '</strong></summary><ul>' + credentials.map(credential => '<li>' + credential + '</li>').join('') +
+        '</ul></details>').join('') + '</div></section>' +
+      '<section><h2>課程</h2><div class="member-grid">' + courseTypes.map(course =>
+        '<article class="panel"><h3>' + course.name.replace('票卡', '') + '</h3><p>' +
+        (course.id === 'flexible' ? '請透過官方 LINE 詢問時段。每次預約使用月費方案 1 堂或扣 9 點。' : course.rule) +
+        '</p></article>').join('') + '</div></section>';
+    return;
+  }
+  if (shopPage === 'booking') {
+    shopFront.innerHTML = '<section class="panel"><h2>預約球位或課程</h2>' +
+      '<p>請透過官方 LINE 詢問可預約的場地和課程時段。</p>' +
+      '<p><a href="' + officialLine + '">前往官方 LINE 預約</a></p>' +
+      '<p><a href="/member/line">登入會員中心查看預約紀錄</a></p></section>';
+    return;
+  }
   if (shopPage === 'tickets') {
     shopFront.innerHTML = ticketCatalog() + legacyTopUpCatalog();
     return;
@@ -268,9 +345,13 @@ document.addEventListener('click', async event => {
   const {shopPage: nextPage, cartAdd, cartRemove} = button.dataset;
   if (button.hasAttribute('data-member-link')) {
     location.assign('/member/line');
-  } else if (nextPage) {
-    shopPage = nextPage;
-    history.replaceState(null, '', nextPage === 'cart' ? '?cart' : '/member/shop');
+  } else if (nextPage && Object.hasOwn(shopPages, nextPage)) {
+    if (shopPage !== nextPage) {
+      shopPage = nextPage;
+      const path = nextPage === 'tickets' ? '/member/shop' : '?view=' + nextPage;
+      history.pushState(null, '', path);
+    }
+    shopStatus.textContent = '';
     renderShop();
     window.scrollTo(0, 0);
   } else if (cartAdd && ticketsById.has(cartAdd) && ticketAccount(cartAdd) === 'courses') {
@@ -316,6 +397,12 @@ document.addEventListener('click', async event => {
       updateShopSubmit();
     }
   }
+});
+
+window.addEventListener('popstate', () => {
+  shopPage = selectedShopPage();
+  shopStatus.textContent = '';
+  renderShop();
 });
 
 renderShop();

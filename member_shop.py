@@ -37,7 +37,9 @@ def catalog():
 <p id="shop-status" class="member-feedback" role="status"></p>
 <section id="member-front"></section></main>
 <nav id="member-nav" aria-label="會員選單">
+<button type="button" data-shop-page="home"><span aria-hidden="true">⌂</span>主頁</button>
 <button type="button" data-shop-page="tickets" aria-current="page"><span aria-hidden="true">▤</span>票卡</button>
+<button type="button" data-shop-page="booking"><span aria-hidden="true">▦</span>預約</button>
 <button type="button" data-shop-page="cart"><span aria-hidden="true">▱</span>購物車</button>
 <button type="button" data-member-link><span aria-hidden="true">◎</span>會員中心</button>
 </nav>
