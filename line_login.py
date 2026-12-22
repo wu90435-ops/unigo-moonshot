@@ -143,7 +143,7 @@ def member_portal(member, bookings, orders, logout):
         '</style><main class="member-portal"><div class="member-header"><div>'
         '<span>UNIGO X MOONSHOT</span><h1>會員中心</h1></div>' + logout +
         '</div><a class="member-booking" href="/member/shop">購買課程與會員方案</a>'
-        '<a class="member-booking" href="/member/booking">'
+        '<a class="member-booking" href="/member/shop?view=booking">'
         '預約服務<span>彈性團班與球位</span></a>'
         '<div class="member-grid">' + cards + '</div></main></html>',
         mimetype="text/html",

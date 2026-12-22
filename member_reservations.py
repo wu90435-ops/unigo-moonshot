@@ -26,6 +26,7 @@ PAGE = """<!doctype html>
 <body class="member-view">
 <header><div class="brand">UNIGO X MOONSHOT</div></header>
 <main><h1>預約</h1>
+<section id="member-booking-content" aria-label="站內預約">
 <nav class="member-switch" aria-label="預約類型">
 <a href="{{ url_for('.booking', view='flex', day=day) }}" {% if view == 'flex' %}aria-current="page"{% endif %}>每日課程</a>
 <a href="{{ url_for('.booking', view='rental', day=day) }}" {% if view == 'rental' %}aria-current="page"{% endif %}>預約球位</a>
@@ -35,7 +36,7 @@ PAGE = """<!doctype html>
 {% if not member %}<section class="panel"><p>請使用 LINE 登入並完成會員綁定，即可查詢時段與預約。</p>
 <a href="/member/line">前往會員中心</a></section>
 {% else %}
-<form method="get" class="panel">
+<form method="get" action="{{ url_for('.booking') }}" class="panel">
 <input type="hidden" name="view" value="{{ view }}">
 <label>日期<input name="day" type="date" min="{{ today }}" value="{{ day }}" required></label>
 {% if view == 'rental' %}<label>預約時數<input name="hours" type="number" min="1" max="8" value="{{ hours }}" required></label>{% endif %}
@@ -74,7 +75,7 @@ PAGE = """<!doctype html>
 <p>開始前至少 24 小時取消，額度會退回原券。</p></section>{% endif %}
 {% endif %}{% endif %}
 <p><a href="/member/shop">返回票卡</a> · <a href="/member/line">會員中心與預約紀錄</a></p>
-</main></body></html>"""
+</section></main></body></html>"""
 
 
 def begins(item):

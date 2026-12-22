@@ -285,10 +285,8 @@ function renderShop() {
     return;
   }
   if (shopPage === 'booking') {
-    shopFront.innerHTML = '<section class="panel"><h2>預約球位或課程</h2>' +
-      '<p><a href="/member/booking?view=flex">查看時段與預約彈性團班</a></p>' +
-      '<p><a href="/member/booking?view=rental">查看空位與預約球位</a></p>' +
-      '<p><a href="/member/line">登入會員中心查看預約紀錄</a></p></section>';
+    shopFront.innerHTML = '<div id="shop-booking"><p role="status">正在載入可預約時段…</p></div>';
+    loadBooking(new URL('/member/booking', location.origin));
     return;
   }
   if (shopPage === 'tickets') {
@@ -331,6 +329,81 @@ function updateShopSubmit() {
   const submit = shopFront.querySelector('[data-shop-order]');
   if (submit) submit.disabled = sendingOrder || !shopTerms().every(([, version]) => shopAccepted.has(version));
 }
+
+function bookingEndpoint(value) {
+  const url = new URL(value, location.origin);
+  return url.origin === location.origin && url.pathname === '/member/booking' ? url : null;
+}
+
+async function loadBooking(url, options = {}, focusFeedback = false) {
+  const container = document.getElementById('shop-booking');
+  if (!container || container.getAttribute('aria-busy') === 'true') return;
+  container.setAttribute('aria-busy', 'true');
+  try {
+    const response = await fetch(url, {
+      ...options,
+      credentials: 'same-origin',
+      headers: {Accept: 'text/html'}
+    });
+    if (!bookingEndpoint(response.url)) throw new Error('Unexpected reservation response');
+    const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const content = page.getElementById('member-booking-content');
+    if (!content) throw new Error('Missing reservation content');
+    if (!container.isConnected) return;
+    container.replaceChildren(content);
+    if (focusFeedback) {
+      const feedback = container.querySelector('[role="alert"], [role="status"]')
+        || container.querySelector('h2, nav');
+      if (feedback) {
+        feedback.tabIndex = -1;
+        feedback.focus({preventScroll: true});
+        feedback.scrollIntoView({block: 'nearest'});
+      }
+    }
+  } catch {
+    if (!container.isConnected) return;
+    const feedback = document.createElement('p');
+    feedback.setAttribute('role', 'alert');
+    feedback.textContent = options.method === 'POST'
+      ? '暫時無法確認結果。請先查看預約紀錄，或重新查詢時段。'
+      : '預約時段暫時無法載入，請重試。';
+    container.querySelector('[data-booking-load-error]')?.remove();
+    const recovery = document.createElement('div');
+    recovery.dataset.bookingLoadError = '';
+    const retry = document.createElement('a');
+    retry.href = url.href;
+    retry.textContent = '重新查詢時段';
+    recovery.append(feedback, retry);
+    if (container.querySelector('#member-booking-content')) container.prepend(recovery);
+    else container.replaceChildren(recovery);
+  } finally {
+    container.removeAttribute('aria-busy');
+  }
+}
+
+shopFront.addEventListener('click', event => {
+  const link = event.target.closest('#shop-booking a[href]');
+  if (!link) return;
+  const url = bookingEndpoint(link.href);
+  if (!url) return;
+  event.preventDefault();
+  loadBooking(url, {}, true);
+});
+
+shopFront.addEventListener('submit', event => {
+  const form = event.target;
+  if (!form.closest('#shop-booking')) return;
+  const url = bookingEndpoint(form.getAttribute('action') || '/member/booking');
+  if (!url) return;
+  event.preventDefault();
+  const fields = new URLSearchParams(new FormData(form));
+  if (form.method.toUpperCase() === 'POST') {
+    loadBooking(url, {method: 'POST', body: fields}, true);
+  } else {
+    url.search = fields.toString();
+    loadBooking(url, {}, true);
+  }
+});
 
 shopFront.addEventListener('change', event => {
   const version = event.target.dataset.shopTerms;
