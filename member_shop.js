@@ -406,6 +406,11 @@ shopFront.addEventListener('submit', event => {
 });
 
 shopFront.addEventListener('change', event => {
+  const filters = event.target.closest('#shop-booking form[data-booking-filters]');
+  if (filters) {
+    if (filters.checkValidity()) filters.requestSubmit();
+    return;
+  }
   const version = event.target.dataset.shopTerms;
   if (!version) return;
   if (event.target.checked) shopAccepted.add(version);

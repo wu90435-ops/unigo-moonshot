@@ -11,7 +11,7 @@ from uuid import uuid4
 from flask import Blueprint, redirect, render_template_string, request, url_for
 from psycopg import Error as DatabaseError
 
-from line_login import MEMBER_COOKIE
+from line_login import MEMBER_COOKIE, member_history
 from member_booking import apply_member_booking, ticket_days
 from server import COURSE_POINTS, FLEX_DAYS, TAIPEI, append_booking_history, booking_snapshots, booking_store
 
@@ -26,47 +26,71 @@ PAGE = """<!doctype html>
 <body class="member-view">
 <header><div class="brand">UNIGO X MOONSHOT</div></header>
 <main><h1>預約</h1>
-<section id="member-booking-content" aria-label="站內預約">
-<nav class="member-switch" aria-label="預約類型">
+<section id="member-booking-content" class="reservation-layout" aria-label="站內預約">
+<style>
+.reservation-layout{display:grid;grid-template-columns:clamp(5.75rem,20vw,10rem) minmax(0,1fr);gap:clamp(.55rem,2vw,1rem);align-items:start}
+.reservation-menu{display:grid;gap:.4rem;position:sticky;top:.75rem}
+.reservation-menu a{display:block;padding:.58rem .45rem;border:1px solid #d8dfd6;border-radius:.65rem;background:white;color:#254533;text-align:center;text-decoration:none;font-weight:700;font-size:clamp(.81rem,2.5vw,1rem)}
+.reservation-menu a[aria-current]{background:#e4efe4;border-color:#a8bea8;color:#193d27}
+.reservation-body{min-width:0}
+.reservation-body form,.reservation-body .panel{margin-bottom:.75rem}
+.reservation-body select,.reservation-body input{min-width:0;max-width:100%}
+@media(max-width:650px){.reservation-body form{grid-template-columns:minmax(0,1fr)}.reservation-body .panel{padding:.65rem}}
+</style>
+<nav class="reservation-menu" aria-label="預約選單">
 <a href="{{ url_for('.booking', view='flex', day=day) }}" {% if view == 'flex' %}aria-current="page"{% endif %}>每日課程</a>
 <a href="{{ url_for('.booking', view='rental', day=day) }}" {% if view == 'rental' %}aria-current="page"{% endif %}>預約球位</a>
+<a href="{{ url_for('.booking', view='history') }}" {% if view == 'history' %}aria-current="page"{% endif %}>預約紀錄</a>
 </nav>
+<div class="reservation-body">
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if success %}<p role="status">{{ success }}</p>{% endif %}
-{% if not member %}<section class="panel"><p>請使用 LINE 登入並完成會員綁定，即可查詢時段與預約。</p>
-<a href="/member/line">前往會員中心</a></section>
+{% if view == 'history' %}
+<section class="panel"><h2>預約紀錄</h2>
+{% if not member %}<p><a href="/member/line">LINE 登入與綁定</a>後可查看自己的預約。</p>
 {% else %}
-<form method="get" action="{{ url_for('.booking') }}" class="panel">
+{% for item in history %}<article class="row"><strong>{{ item.date }} · {{ item.kind }}</strong>
+<p>{{ item.court }} · {{ item.start }}–{{ item.end }} · {{ item.status }}</p></article>
+{% else %}<p>目前沒有預約紀錄。</p>{% endfor %}
+{% endif %}</section>
+{% elif available %}
+<form method="get" action="{{ url_for('.booking') }}" class="panel" data-booking-filters>
 <input type="hidden" name="view" value="{{ view }}">
 <label>日期<input name="day" type="date" min="{{ today }}" value="{{ day }}" required></label>
-{% if view == 'rental' %}<label>預約時數<input name="hours" type="number" min="1" max="8" value="{{ hours }}" required></label>{% endif %}
+{% if view == 'rental' %}<label>預約時數<select name="hours">{% for count in range(1,9) %}
+<option value="{{ count }}" {% if hours == count %}selected{% endif %}>{{ count }} 小時</option>{% endfor %}</select></label>{% endif %}
 <div><button type="submit">查看時段</button></div></form>
 {% if view == 'flex' %}
 <section class="panel"><h2>彈性團班</h2><p>每次使用月費方案 1 堂，或扣 9 點。</p>
 {% for item in classes %}
 <article class="daily-class"><div class="class-time">{{ item.start }}<span>{{ item.end }}</span></div>
 <div><h3>彈性團班</h3><p>{{ item.court }} · 剩餘 {{ item.remaining }} 位</p>
-{% if item.is_open and (item.mine or item.remaining) %}
+{% if member and item.is_open and (item.mine or item.remaining) %}
 <form method="post" action="{{ submit_url }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="class_id" value="{{ item.id }}">
 <input type="hidden" name="action" value="{{ 'cancel' if item.mine else 'book' }}">
 <div><button class="primary" type="submit">{{ '取消報名' if item.mine else '預約彈性團班' }}</button></div>
 </form>
 {% elif item.mine %}<p>已報名</p>
-{% elif item.is_open %}<p>已額滿</p>{% else %}<p>已截止</p>{% endif %}
+{% elif not item.is_open %}<p>已截止</p>
+{% elif not item.remaining %}<p>已額滿</p>
+{% else %}<p><a href="/member/line">LINE 登入與綁定</a>後可報名。</p>{% endif %}
 </div></article>{% else %}<p>這天沒有開放的彈性團班。</p>{% endfor %}
 <p>開始前至少 24 小時取消，額度會退回。</p></section>
 {% else %}
 <section class="panel"><h2>場地預約</h2><p>可用有效計次券預約 1F-1、1F-2，每小時扣 1 點。</p>
-{% if tickets and slots %}
+{% if slots %}
 <form method="post" action="{{ submit_url }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="book">
 <input type="hidden" name="id" value="{{ new_id }}">
+<label>場地與時段<select name="slot" required><option value="">請選擇場地與時段</option>{% for key, label in slots %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+{% if member and tickets %}
 <label>計次券<select name="ticket" required>{% for index, label in tickets %}<option value="{{ index }}">{{ label }}</option>{% endfor %}</select></label>
-<label>場地與時段<select name="slot" required>{% for key, label in slots %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
-<div><button class="primary" type="submit">確認預約並扣券</button></div></form>
-{% elif not tickets %}<p>所選日期沒有適用且餘額足夠的計次券。</p>
-{% else %}<p>所選日期及時數沒有空位。</p>{% endif %}</section>
+<div><button class="primary" type="submit">確認預約並扣券</button></div>
+{% endif %}</form>
+{% if not member %}<p><a href="/member/line">LINE 登入與綁定</a>後可送出預約。</p>
+{% elif not tickets %}<p>可先選時段查看。所選日期沒有適用且餘額足夠的計次券，暫時無法送出。</p>{% endif %}
+{% else %}<p>所選日期及時數沒有空位，請換一天或調整時數。</p>{% endif %}</section>
 {% if rentals %}<section class="panel"><h2>即將到來的球位預約</h2>
 {% for item in rentals %}<form method="post" action="{{ submit_url }}" class="row">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="cancel">
@@ -74,7 +98,7 @@ PAGE = """<!doctype html>
 <div><button type="submit">取消預約</button></div></form>{% endfor %}
 <p>開始前至少 24 小時取消，額度會退回原券。</p></section>{% endif %}
 {% endif %}{% endif %}
-<p><a href="/member/shop">返回票卡</a> · <a href="/member/line">會員中心與預約紀錄</a></p>
+</div>
 </section></main></body></html>"""
 
 
@@ -201,7 +225,8 @@ def reserve_rental(state, member, source_id, form, day, hours, now):
 def booking():
     now = datetime.now(TAIPEI)
     today = now.date()
-    view = "rental" if request.args.get("view") == "rental" else "flex"
+    requested = request.args.get("view")
+    view = requested if requested in ("rental", "history") else "flex"
     try:
         day = date.fromisoformat(request.args.get("day", today.isoformat()))
         hours = int(request.args.get("hours", "1"))
@@ -212,10 +237,13 @@ def booking():
     context = dict(view=view, day=day, today=today, hours=hours, member=None,
                    submit_url=url_for(".booking", view=view, day=day, hours=hours))
     token = request.cookies.get(MEMBER_COOKIE)
-    if not token:
-        return render_template_string(PAGE, **context), 403 if request.method == "POST" else 200
-    csrf = sha256(("unigo-reservation:" + token).encode()).hexdigest()
     writing = request.method == "POST"
+    if writing and (not token or view == "history"):
+        return render_template_string(PAGE, error="請先登入並完成會員綁定。", **context), 403
+    if not token and view == "history":
+        return render_template_string(PAGE, **context)
+    csrf = sha256(("unigo-reservation:" + token).encode()).hexdigest() if token else ""
+
     if writing and not compare_digest(request.form.get("csrf", "").encode(), csrf.encode()):
         return render_template_string(PAGE, error="工作階段已改變，請重新載入後再預約。", **context), 403
     db_url = os.environ.get("DATABASE_URL")
@@ -233,10 +261,22 @@ def booking():
                 join unigo_members.imported_members member using (source_id)
                 where session.session_token=%s and session.expires_at > now()
             """
-            linked = db.execute(member_query + (" for update of member" if writing else ""), (token,)).fetchone()
-            if not linked:
-                return render_template_string(PAGE, **context), 403 if writing else 200
-            source_id, member = linked
+            linked = db.execute(member_query + (" for update of member" if writing else ""), (token,)).fetchone() if token else None
+            if not linked and writing:
+                return render_template_string(PAGE, error="請先登入並完成會員綁定。", **context), 403
+            source_id, member = linked or (None, {})
+            if view == "history":
+                history = []
+                if linked:
+                    records, _ = member_history(db, source_id)
+                    for item in sorted(records, key=lambda item: (item["date"], item["start"]), reverse=True):
+                        court = item.get("court")
+                        history.append(dict(date=item["date"], kind=item["kind"],
+                                            court=COURTS[court] if type(court) is int and 0 <= court < len(COURTS) else "—",
+                                            start=clock(item["start"]), end=clock(item["end"]),
+                                            status="已取消" if item.get("cancelledAt") or item.get("memberCancelledFlex")
+                                            else "已預約" if begins(item) > now else "時段已結束"))
+                return render_template_string(PAGE, **{**context, "member": bool(linked), "history": history})
             version, data = row
             state = json.loads(data)
             if writing:
@@ -268,10 +308,10 @@ def booking():
                                 remaining=max(0, min(item.get("capacity", 4), 4) - len(class_roster(item))
                                               - len(item.get("students", []))),
                                 mine=active_flex(item, source_id) is not None))
-        if item.get("registryMember") == source_id and item.get("kind") == "場租" and begins(item) > now:
+        if source_id and item.get("registryMember") == source_id and item.get("kind") == "場租" and begins(item) > now:
             rentals.append(dict(id=item["id"], date=item["date"], court=COURTS[item["court"]],
                                 start=clock(item["start"]), end=clock(item["end"])))
     tickets, slots = rental_options(items, member, day, hours, now)
     success = {"booked": "預約成功。", "cancelled": "預約已取消。"}.get(request.args.get("result")) if not error else None
-    context.update(member=True, csrf=csrf, new_id=uuid4(), classes=classes, rentals=rentals, tickets=tickets, slots=slots)
+    context.update(available=True, member=bool(linked), csrf=csrf, new_id=uuid4(), classes=classes, rentals=rentals, tickets=tickets, slots=slots)
     return render_template_string(PAGE, error=error, success=success, **context), status
