@@ -63,21 +63,26 @@ def record_list(rows, empty):
     return "<ul>" + "".join(f"<li>{row}</li>" for row in rows) + "</ul>"
 
 
+def court_display_text(value):
+    return re.sub(r"1F-([12])(?![0-9])", lambda m: ("開放打位A", "開放打位B")[int(m[1])-1],
+                  re.sub(r"開放打位 +([AB])", r"開放打位\1", str(value or "")))
+
+
 def member_portal(member, bookings, orders, logout):
-    courts = ("1F-1", "1F-2", "VIP", "2F-1", "2F-2")
+    courts = ("開放打位A", "開放打位B", "VIP", "2F-1", "2F-2")
     charges = member.get("lesson_charges") or []
     charged_ids = {entry.get("lesson_id") for entry in charges}
     booking_rows = []
     for item in bookings:
         if item.get("historicalStatus"):
-            title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
+            title = f'{member_value(item.get("date"))} · {member_value(court_display_text(item.get("kind")))}'
             clock = str(item.get("createdAt") or "")[11:16]
             status = member_value(item["historicalStatus"])
             booking_rows.append(f'<strong>{title}</strong><p>{member_value(clock)} · {status} · 歷史紀錄</p>')
             continue
         court = item.get("court")
-        court_name = courts[court] if isinstance(court, int) and 0 <= court < len(courts) else court
-        title = f'{member_value(item.get("date"))} · {member_value(item.get("kind"))}'
+        court_name = courts[court] if isinstance(court, int) and 0 <= court < len(courts) else court_display_text(court)
+        title = f'{member_value(item.get("date"))} · {member_value(court_display_text(item.get("kind")))}'
         time_range = f'{member_value(item.get("start"))}–{member_value(item.get("end"))}'
         status = "已取消" if item.get("cancelledAt") or item.get("memberCancelledFlex") else "已預約"
         if item.get("id") in charged_ids:
@@ -90,7 +95,7 @@ def member_portal(member, bookings, orders, logout):
         total = order.get("total")
         amount = f"NT$ {total:,.0f}" if isinstance(total, (int, float)) else member_value(total)
         if order.get("historicalStatus"):
-            detail = member_value(order.get("historicalDetail"))
+            detail = member_value(court_display_text(order.get("historicalDetail")))
             status = member_value(order["historicalStatus"])
             order_rows.append(f'<strong>{member_value(date)} · {amount}</strong><p>{detail} · {status} · 歷史紀錄</p>')
         else:

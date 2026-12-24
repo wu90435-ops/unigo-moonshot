@@ -2,7 +2,8 @@ const get = id => document.getElementById(id);
 const publicPauseKind='暫停自助預約';
 const isBlock=kind=>kind==='封鎖'||kind===publicPauseKind;
 const bookingKindLabel=kind=>kind==='場租'?'預約球位':kind===publicPauseKind?'僅暫停會員自助預約':kind;
-const courts = ['1F-1','1F-2','VIP','2F-1','2F-2'];
+const courts = ['開放打位A','開放打位B','VIP','2F-1','2F-2'];
+const courtDisplayText = value => String(value ?? "").replace(/1F-([12])(?![0-9])/g, (_, n) => courts[Number(n)-1]).replace(/開放打位 +([AB])/g, "開放打位$1");
 const members = ['林小宇','陳小晴','王子安'];
 const coaches = ['叢宇教練','震宇教練','Lenna 教練'];
 const taipei = date => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Taipei',dateStyle:'short'}).format(date);
@@ -202,7 +203,7 @@ const ticketGroups=[
     ['flex-100','彈性團班','100 點','9 點','120 天',11500],
     ['flex-monthly','彈性團班月費方案','8 堂','1 堂','30 天',6000]
   ]],
-  ['計次券', '1F-1、1F-2每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
+  ['計次券', '開放打位A、開放打位B每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
     ['rental-20','計次券','20 小時','1 小時','1 年',16000],
     ['rental-40','計次券','40 小時','1 小時','1 年',30000],
     ['rental-60','計次券','60 小時','1 小時','1 年',42000],
@@ -308,7 +309,7 @@ const rentalPackRefundTerms =
   '<p>退費計算公式</p><p><strong>（原購買金額－已使用次數 × 開放打位原價）× 80%</strong></p></details>';
 const rentalMembershipTerms =
   '<details class="ticket-rule"><summary>使用規定</summary><ul>'+
-  '<li>1F-1、1F-2每小時扣1點，VIP包廂每小時扣3點。</li>'+
+  '<li>開放打位A、開放打位B每小時扣1點，VIP包廂每小時扣3點。</li>'+
   '<li>當期練習時數用完可加購。</li>'+
   '<li>國定假日不適用加購優惠。</li>'+
   '</ul></details><details class="ticket-rule"><summary>預約提醒</summary><ul>'+
@@ -339,7 +340,7 @@ function legacyTopUpCatalog() {
     '<details class="panel ticket-card"><summary><strong>'+name+'</strong><span>'+money(price)+'</span></summary>'+
     '<dl class="ticket-facts"><div><dt>儲值點數</dt><dd>'+amount+'</dd></div>'+
     '<div><dt>贈送點數</dt><dd>'+bonus.toLocaleString('zh-TW')+' 點</dd></div>'+
-    '<div><dt>1F-1、1F-2</dt><dd>每小時 '+topUpRates[id]+' 點</dd></div>'+
+    '<div><dt>開放打位A、開放打位B</dt><dd>每小時 '+topUpRates[id]+' 點</dd></div>'+
     '<div><dt>有效期限</dt><dd>'+expiry+'</dd></div></dl>'+
     topUpTerms+rentalPurchaseNotice+'</details>'
   ).join('')+'</div></section>';
@@ -1050,7 +1051,7 @@ function refresh() {
       select('時長','duration',Array.from({length:isBlock(kind)?24:8},(_,i)=>[i+1,(i+1)+' 小時']),view.duration))+
     (kind==='場租'?select('預約球位方式','payment',rentalMethods,selectedTopUp?.payment??(planPayment?'plan':'ticket')):'')+
     (mode==='member'?'<div class="wide"><button type="button" data-member-page="tickets" data-show-memberships>查看月繳、季繳與年繳方案</button></div>':'')+
-    (kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'1F-1、1F-2 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
+    (kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
     (kind==='彈性團班'?'<label>開放名額<input type="number" name="capacity" min="1" max="4" step="1" value="'+
       (Math.min(view.capacity??3,4))+'" required></label>':lesson?studentPicker():'')+
     (kind==='一對二'?select('一對二課卡持有人','pairMode',[
@@ -1820,7 +1821,7 @@ function renderRegistryMatches(query,list,detail) {
   for(const item of legacyBookings.slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt))) {
     const row=document.createElement('p');
     row.className='row';
-    row.textContent=item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+item.kind+
+    row.textContent=item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courtDisplayText(item.kind)+
       ' · '+item.historicalStatus+' · 歷史紀錄';
     history.append(row);
   }
@@ -1842,7 +1843,7 @@ function renderRegistryMatches(query,list,detail) {
   for(const order of legacyOrders.slice().sort((a,b)=>b.createdAt.localeCompare(a.createdAt))) {
     const row=document.createElement('p');
     row.className='row';
-    row.textContent=order.createdAt.slice(0,10)+' · '+order.historicalDetail+' · '+money(order.total)+
+    row.textContent=order.createdAt.slice(0,10)+' · '+courtDisplayText(order.historicalDetail)+' · '+money(order.total)+
       ' · '+order.historicalStatus+' · 歷史紀錄';
     checkout.append(row);
   }

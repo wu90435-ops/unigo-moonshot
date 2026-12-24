@@ -15,7 +15,7 @@ from member_booking import charge_registry_lesson, lesson_ticket_choices
 from server import TAIPEI, append_booking_history, booking_snapshots, booking_store
 
 COACHES = ("叢宇教練", "震宇教練", "Lenna 教練")
-COURTS = ("1F-1", "1F-2", "VIP", "2F-1", "2F-2")
+COURTS = ("開放打位A", "開放打位B", "VIP", "2F-1", "2F-2")
 LESSONS = {"一對一", "一對二", "團體課", "彈性團班"}
 CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 

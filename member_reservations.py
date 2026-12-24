@@ -11,13 +11,13 @@ from uuid import uuid4
 from flask import Blueprint, redirect, render_template_string, request, url_for
 from psycopg import Error as DatabaseError
 
-from line_login import MEMBER_COOKIE, member_history
+from line_login import MEMBER_COOKIE, member_history, court_display_text
 from member_booking import MEMBER_COURT_RATES, apply_member_booking, ticket_days
 from server import COURSE_POINTS, FLEX_DAYS, TAIPEI, append_booking_history, booking_snapshots, booking_store
 
 
 reservations = Blueprint("member_reservations", __name__)
-COURTS = ("1F-1", "1F-2", "VIP", "2F-1", "2F-2")
+COURTS = ("開放打位A", "開放打位B", "VIP", "2F-1", "2F-2")
 
 PAGE = """<!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8">
@@ -112,7 +112,7 @@ PAGE = """<!doctype html>
 <label>預約球位方式<select disabled><option>{{ '沒有適用計次券' if member else '計次券（需登入）' }}</option></select></label>
 {% endif %}
 </div>
-<p class="rental-cost">1F-1、1F-2 每小時 1 點，VIP 每小時 3 點。此次預約扣 <strong>{{ cost }} 點</strong>。</p>
+<p class="rental-cost">開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。此次預約扣 <strong>{{ cost }} 點</strong>。</p>
 {% if times %}
 <form id="rental-confirm" method="post" action="{{ submit_url }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="book">
@@ -318,7 +318,7 @@ def booking():
                     records, _ = member_history(db, source_id, member)
                     for item in sorted(records, key=lambda item: (item["date"], item["start"]), reverse=True):
                         court = item.get("court")
-                        history.append(dict(date=item["date"], kind=item["kind"],
+                        history.append(dict(date=item["date"], kind=court_display_text(item["kind"]),
                                             court="歷史紀錄" if item.get("historicalStatus") else
                                             COURTS[court] if type(court) is int and 0 <= court < len(COURTS) else "—",
                                             start=clock(item["start"]), end=clock(item["end"]),

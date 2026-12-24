@@ -58,7 +58,7 @@ const ticketGroups=[
     ['flex-100','彈性團班','100 點','9 點','120 天',11500],
     ['flex-monthly','彈性團班月費方案','8 堂','1 堂','30 天',6000]
   ]],
-  ['計次券', '1F-1、1F-2每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
+  ['計次券', '開放打位A、開放打位B每小時扣 1 點，VIP 每小時扣 3 點。票券所列小時數對應同等點數額度。', [
     ['rental-20','計次券','20 小時','1 小時','1 年',16000],
     ['rental-40','計次券','40 小時','1 小時','1 年',30000],
     ['rental-60','計次券','60 小時','1 小時','1 年',42000],
@@ -142,7 +142,7 @@ const rentalPackRefundTerms =
   '<p>退費計算公式</p><p><strong>（原購買金額－已使用次數 × 開放打位原價）× 80%</strong></p></details>';
 const rentalMembershipTerms =
   '<details class="ticket-rule"><summary>使用規定</summary><ul>'+
-  '<li>1F-1、1F-2每小時扣1點，VIP包廂每小時扣3點。</li>'+
+  '<li>開放打位A、開放打位B每小時扣1點，VIP包廂每小時扣3點。</li>'+
   '<li>當期練習時數用完可加購。</li>'+
   '<li>國定假日不適用加購優惠。</li>'+
   '</ul></details><details class="ticket-rule"><summary>預約提醒</summary><ul>'+
@@ -173,7 +173,7 @@ function legacyTopUpCatalog() {
     '<details class="panel ticket-card"><summary><strong>'+name+'</strong><span>'+money(price)+'</span></summary>'+
     '<dl class="ticket-facts"><div><dt>儲值點數</dt><dd>'+amount+'</dd></div>'+
     '<div><dt>贈送點數</dt><dd>'+bonus.toLocaleString('zh-TW')+' 點</dd></div>'+
-    '<div><dt>1F-1、1F-2</dt><dd>每小時 '+topUpRates[id]+' 點</dd></div>'+
+    '<div><dt>開放打位A、開放打位B</dt><dd>每小時 '+topUpRates[id]+' 點</dd></div>'+
     '<div><dt>有效期限</dt><dd>'+expiry+'</dd></div></dl>'+
     topUpTerms+rentalPurchaseNotice+'</details>'
   ).join('')+'</div></section>';
