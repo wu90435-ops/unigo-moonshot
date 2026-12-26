@@ -13,6 +13,8 @@ MEMBER_COURT_RATES = {0: 1, 1: 1, 2: 3}
 
 def ticket_days(ticket):
     label = str(ticket.get("ticket", "")).strip()
+    if ticket.get("product") in ("monthly-6", "quarterly-8", "monthly-10"):
+        return ticket_expiry(ticket.get("expiry"))
     if not re.fullmatch(r"(?:20|40|60|100)\s*小時\s*/\s*一年(?:半)?", label):
         return None
     return ticket_expiry(ticket.get("expiry"))
@@ -25,6 +27,23 @@ def ticket_expiry(value):
         return date(*(int(part) for part in re.split(r"[-/]", value.strip())))
     except (TypeError, ValueError):
         return None
+
+
+def rental_allocations(member, day, cost):
+    lots = []
+    for i, t in enumerate(member.get("tickets") or []):
+        end = ticket_days(t)
+        if end and end >= day and str(t.get("valid_from") or "") <= day.isoformat() and str(t.get("remaining")).isascii() and str(t.get("remaining")).isdigit():
+            lots.append((end, i, int(t["remaining"])))
+    allocations = []
+    for _, i, balance in sorted(lots):
+        use = min(cost, balance)
+        if use:
+            allocations.append([i, use])
+            cost -= use
+        if not cost:
+            return allocations
+    return []
 
 
 def extend_ticket_expiry(member, index, expected, expiry, reason, now):
@@ -71,8 +90,9 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
             return 409, "預約已開始。"
         refund = existing["cost"] if starts - now >= timedelta(hours=24) else 0
         if refund:
-            ticket = member["tickets"][existing["registryTicket"]]
-            ticket["remaining"] = str(int(ticket["remaining"]) + refund)
+            for i, used in existing.get("registryAllocations", [[existing["registryTicket"], refund]]):
+                ticket = member["tickets"][i]
+                ticket["remaining"] = str(int(ticket["remaining"]) + used)
         existing.update(cancelledAt=now.isoformat(timespec="seconds"), refundedPoints=refund)
         return 200, None
 
@@ -99,23 +119,18 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
         return 409, "請選擇球道營業時間內的整點時段。"
     if self_service and datetime.combine(day, time(start), TAIPEI) <= now:
         return 409, "請選擇尚未開始的時段。"
-    ticket = member["tickets"][index]
-    expiry = ticket_days(ticket)
-    if expiry is None or day > expiry:
-        return 409, "所選計次券在預約日期無效。"
-    try:
-        balance = int(ticket["remaining"])
-    except (KeyError, TypeError, ValueError):
-        return 409, "這張券的剩餘次數需要核對。"
-    if balance < cost:
-        return 409, "這張計次券的剩餘次數不足。"
+    allocations = rental_allocations(member, day, cost)
+    if not allocations:
+        return 409, "預約當天有效的球位點數不足。"
     if any(not item.get("cancelledAt") and item["date"] == day.isoformat()
            and item["court"] == court and start < item["end"] and end > item["start"]
            and (self_service or item["kind"] != "暫停自助預約") for item in items):
         return 409, "所選球道已有排程，請改選時段。"
-    ticket["remaining"] = str(balance - cost)
+    for i, used in allocations:
+        ticket = member["tickets"][i]
+        ticket["remaining"] = str(int(ticket["remaining"]) - used)
     items.append(dict(id=booking_id, kind="場租", date=day.isoformat(), court=court, start=start, end=end,
-                      registryMember=source_id, registryTicket=index, registryName=member["name"],
+                      registryMember=source_id, registryTicket=allocations[0][0], registryAllocations=allocations, registryName=member["name"],
                       cost=cost, payment="registry-ticket", bookingSource="member" if self_service else "desk",
                       recordedAt=now.isoformat(timespec="seconds")))
     return 200, None
@@ -138,8 +153,12 @@ def lesson_ticket_choices(member, lesson):
             continue
         if ticket.get("expiry") and (expiry is None or expiry < day):
             continue
+        coach_names = ("叢宇", "震宇", "Lenna")
+        named = [i for i, coach_name in enumerate(coach_names) if coach_name.lower() in name.lower()]
+        if (named and lesson.get("coach") not in named) or str(ticket.get("valid_from") or "") > lesson["date"]:
+            continue
         choices.append((index, name))
-    return choices
+    return sorted(choices, key=lambda pair: ticket_expiry(member["tickets"][pair[0]].get("expiry")) or date.max)
 
 
 def charge_registry_lesson(db, state, lesson_id, source_id, index, name, actor, now, coach=None):
@@ -161,13 +180,21 @@ def charge_registry_lesson(db, state, lesson_id, source_id, index, name, actor, 
     member = row[0]
     if any(entry.get("lesson_id") == lesson_id for entry in member.get("lesson_charges") or []):
         return 409, "這位學員已扣堂。"
-    if (index, name) not in lesson_ticket_choices(member, lesson):
+    choices = lesson_ticket_choices(member, lesson)
+    if (index, name) not in choices:
         return 400, "這張課券不適用或堂數不足，請重新選擇。"
+    # VIP and training packages can fund distinct services. Use the chosen
+    # service class, then enforce earliest expiry on the server.
+    def service_class(label):
+        return ("vip" in label.lower(), "培訓" in label, "anson" in label.lower())
+    index, name = next(pair for pair in choices if service_class(pair[1]) == service_class(name))
     ticket = member["tickets"][index]
+    if ticket.get("product") == "adult-group" and not ticket.get("expiry"):
+        ticket["expiry"] = (day + timedelta(days=83-day.weekday())).isoformat()
     remaining = int(ticket["remaining"]) - 1
     ticket["remaining"] = str(remaining)
     entry = dict(lesson_id=lesson_id, lesson_date=lesson["date"], kind=lesson["kind"],
-                 ticket=name, remaining=remaining, charged_at=now.isoformat(timespec="seconds"), actor=actor)
+                 ticket=name, ticket_index=index, remaining=remaining, charged_at=now.isoformat(timespec="seconds"), actor=actor)
     member.setdefault("lesson_charges", []).append(entry)
     lesson.setdefault("registryCharges", {})[source_id] = entry
     db.execute("update unigo_members.imported_members set record=%s::jsonb where source_id=%s",

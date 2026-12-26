@@ -92,7 +92,7 @@ def member_portal(member, bookings, orders, logout):
     order_rows = []
     for order in orders:
         date = str(order.get("createdAt") or "")[:10]
-        total = order.get("total")
+        total = order.get("receivedAmount", order.get("total"))
         amount = f"NT$ {total:,.0f}" if isinstance(total, (int, float)) else member_value(total)
         if order.get("historicalStatus"):
             detail = member_value(court_display_text(order.get("historicalDetail")))
@@ -110,7 +110,7 @@ def member_portal(member, bookings, orders, logout):
     ]
     ticket_rows = [
         f'<strong>{member_value(ticket.get("ticket"))}</strong>' + member_facts((
-            ("剩餘次數", ticket.get("remaining")), ("到期日", ticket.get("expiry")),
+            ("發券日", ticket.get("issued_at")), ("剩餘次數", ticket.get("remaining")), ("到期日", ticket.get("expiry")),
         )) for ticket in member.get("tickets") or []
     ]
     sections = (

@@ -636,6 +636,8 @@ class Handler(BaseHTTPRequestHandler):
                 order = next((item for item in state["checkoutOrders"] if item["id"] == body.get("id")), None)
                 if order is None:
                     return self.reply(404, {"error": "查無訂單。"})
+                if order.get("registryMember"):
+                    return self.reply(409, {"error": "請重新整理，使用正式會員收款並發券。"})
                 if "confirmedAt" in order:
                     return self.reply(200, {"version": version, "state": state})
                 amount, method = body.get("amount"), body.get("method")

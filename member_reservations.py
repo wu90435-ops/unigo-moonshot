@@ -12,7 +12,7 @@ from flask import Blueprint, redirect, render_template_string, request, url_for
 from psycopg import Error as DatabaseError
 
 from line_login import MEMBER_COOKIE, member_history, court_display_text
-from member_booking import MEMBER_COURT_RATES, apply_member_booking, ticket_days
+from member_booking import MEMBER_COURT_RATES, apply_member_booking, rental_allocations
 from server import COURSE_POINTS, FLEX_DAYS, TAIPEI, append_booking_history, booking_snapshots, booking_store
 
 
@@ -162,7 +162,7 @@ def active_flex(item, source_id):
                  if entry["source"] == source_id and not entry.get("cancelled")), None)
 
 
-def flex_credits(state, source_id, day):
+def flex_credits(state, source_id, day, member):
     """Use confirmed member orders and account for bookings even if cancelled late."""
     spent = {}
     for item in state["items"]:
@@ -174,6 +174,8 @@ def flex_credits(state, source_id, day):
     for order in state.get("checkoutOrders", []):
         if order.get("registryMember") != source_id or not order.get("confirmedAt") or order.get("refunds"):
             continue
+        if order.get("registryIssuedAt"):
+            continue
         paid = date.fromisoformat(order["confirmedAt"][:10])
         for product in order["ids"]:
             if product in FLEX_DAYS:
@@ -181,6 +183,12 @@ def flex_credits(state, source_id, day):
                 if paid <= day <= end:
                     key = order["id"], product
                     lots.append((end, key[0], product, COURSE_POINTS[product] - spent.get(key, 0)))
+    for index, t in enumerate(member.get("tickets") or []):
+        product = t.get("product")
+        if product not in FLEX_DAYS or not (t["valid_from"] <= day.isoformat() <= t["expiry"]):
+            continue
+        remaining = int(t["remaining"]) * (9 if product=="flex-monthly" else 1)
+        lots.append((date.fromisoformat(t["expiry"]), "ticket:"+str(index), product, remaining))
     need, allocations = 9, []
     monthly = None
     for _, order_id, product, balance in sorted(lots):
@@ -208,9 +216,16 @@ def reserve_flex(state, member, source_id, form, now):
         return "課程已開始。", 409
     enrollment = active_flex(item, source_id)
     action = form.get("action")
+    def adjust(allocations, sign):
+        for key, product, points in allocations:
+            if key.startswith("ticket:"):
+                ticket = member["tickets"][int(key.split(":")[1])]
+                ticket["remaining"] = str(int(ticket["remaining"]) + sign * (points//9 if product=="flex-monthly" else points))
     if action == "cancel":
         if enrollment:
             enrollment.update(cancelled=now.isoformat(), refunded=start - now >= timedelta(hours=24))
+            if enrollment["refunded"]:
+                adjust(enrollment["allocations"], 1)
             item["registryStudents"] = [student for student in class_roster(item) if student["sourceId"] != source_id]
         return None, 200
     if action != "book":
@@ -221,9 +236,10 @@ def reserve_flex(state, member, source_id, form, now):
         return "你已在這堂課的學員名單內。", 409
     if len(class_roster(item)) + len(item.get("students", [])) >= min(item.get("capacity", 4), 4):
         return "名額已滿。", 409
-    allocations = flex_credits(state, source_id, start.date())
+    allocations = flex_credits(state, source_id, start.date(), member)
     if not allocations:
         return "上課日須有已確認付款的彈性團班月費方案 1 堂，或至少 9 點。", 409
+    adjust(allocations, -1)
     item.setdefault("registryFlex", []).append({"source": source_id, "allocations": allocations})
     item.setdefault("registryStudents", []).append({"sourceId": source_id, "name": member.get("name") or "會員"})
     return None, 200
@@ -231,12 +247,8 @@ def reserve_flex(state, member, source_id, form, now):
 
 def rental_options(items, member, day, court, hours, now):
     cost = hours * MEMBER_COURT_RATES[court]
-    tickets = []
-    for index, ticket in enumerate(member.get("tickets") or []):
-        expiry = ticket_days(ticket)
-        remaining = str(ticket.get("remaining", ""))
-        if expiry and expiry >= day and remaining.isascii() and remaining.isdigit() and int(remaining) >= cost:
-            tickets.append((index, f"計次券 · 剩餘 {remaining} 點"))
+    allocations = rental_allocations(member, day, cost)
+    tickets = [(allocations[0][0], "依到期日優先扣點")] if allocations else []
     if day.weekday() == 6:
         return tickets, []
     opening, closing = (11, 19) if day.weekday() == 5 else (13, 21)
@@ -336,8 +348,7 @@ def booking():
                 if not error:
                     if booking_snapshots(state["items"]) != before:
                         append_booking_history(state, before)
-                        if view == "rental":
-                            db.execute("update unigo_members.imported_members set record=%s::jsonb where source_id=%s",
+                        db.execute("update unigo_members.imported_members set record=%s::jsonb where source_id=%s",
                                        (json.dumps(member, ensure_ascii=False), source_id))
                         db.execute(f"update {table} set version={placeholder}, data={placeholder} where id=1",
                                    (version + 1, json.dumps(state, ensure_ascii=False)))

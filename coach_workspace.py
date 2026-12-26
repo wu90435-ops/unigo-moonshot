@@ -380,7 +380,7 @@ document.querySelector('#coach-logout').addEventListener('click', async () => {
 <form method="post"><input type="hidden" name="action" value="charge">
 <input type="hidden" name="id" value="{{ lesson.id }}"><input type="hidden" name="student" value="{{ student.sourceId }}">
 <label>{{ student.name }} 的課券<select name="ticket" required>
-<option value="">請選票券</option>{% for index, name in choices %}<option value="{{ index }}:{{ name }}">{{ name }}（第 {{ index + 1 }} 張）</option>{% endfor %}
+{% for index, name in choices %}<option value="{{ index }}:{{ name }}">{{ name }}（第 {{ index + 1 }} 張）</option>{% endfor %}
 </select></label><button>確認出席並扣 1 堂</button></form>
 {% else %}<p>{{ student.name }} · 無可扣堂的課券</p>{% endif %}
 {% endif %}{% endfor %}

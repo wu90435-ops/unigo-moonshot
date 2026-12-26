@@ -20,6 +20,7 @@ from line_login import (
     revoke_staff_line_session, staff_line_permissions,
 )
 
+from registry_sales import collect
 from member_shop import shop
 from member_reservations import reservations
 
@@ -356,6 +357,12 @@ def api(operation):
     if not database_url:
         return handler.reply(503, {"error": "試用資料庫尚未設定。"})
     try:
+        if request.method == "POST" and operation in ("orders/renew", "orders/collect"):
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict):
+                return {"error": "訂單格式無效。"}, 400
+            actor = staff_charge_actor(request.cookies.get(DESK_COOKIE)) or "櫃檯"
+            return collect(database_url, body, operation == "orders/renew", actor)
         if request.method == "GET" and operation == "state":
             known = request.args.get("version", "")
             known_version = int(known) if known.isascii() and known.isdigit() and len(known) <= 18 else -1

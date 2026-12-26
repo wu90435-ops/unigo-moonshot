@@ -89,7 +89,7 @@ async function sharedAction(path,body,expectedBooking) {
     }
     const payload=await response.json();
     if(payload?.state) receive(payload);
-    if(path==='/desk/member-booking'&&payload?.member) {
+    if(payload?.member) {
       const index=registrySearch.records.findIndex(member=>member.phone===payload.member.phone);
       if(index>=0) registrySearch.records[index]=payload.member;
     }
@@ -1609,6 +1609,47 @@ get('member-lookup-detail').addEventListener('submit',async event=>{
 });
 let registrySearch={query:'',token:null,records:[],message:''};
 let selectedRegistryPhone;
+function registryRenewalForm(selected) {
+  const box=document.createElement('details');
+  const summary=document.createElement('summary');
+  summary.textContent='續購課程或會員方案';
+  const form=document.createElement('form');
+  form.className='ticket-facts';
+  form.innerHTML='<label>商品<select name="product"></select></label>'+
+    '<label>數量<input name="quantity" type="number" min="1" max="30" value="1" required></label>'+
+    '<label>實收金額<input name="amount" type="number" min="0" required></label>'+
+    '<label>付款方式<select name="method"><option value="cash">現金</option><option value="transfer">匯款</option></select></label>'+
+    '<label hidden>匯款後五碼<input name="last" pattern="[0-9]{5}" maxlength="5"></label>'+
+    '<button type="submit">確認已收款並發券</button>';
+  const fields=form.elements;
+  for(const [, , products] of ticketGroups) for(const [id] of products)
+    fields.product.add(new Option(ticketName(id),id));
+  const update=()=>{fields.amount.max=fields.amount.value=Number(fields.quantity.value)*ticketsById.get(fields.product.value)[5];};
+  update();
+  fields.product.onchange=fields.quantity.oninput=update;
+  fields.method.onchange=()=>{fields.last.required=fields.method.value==='transfer';fields.last.parentElement.hidden=!fields.last.required;};
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    if(pending) return;
+    const product=fields.product.value,quantity=Number(fields.quantity.value),amount=Number(fields.amount.value);
+    if(!confirm('確認 '+selected.name+' 續購 '+ticketName(product)+' × '+quantity+'，實收 '+money(amount)+'？')) return;
+    const key='renew:'+JSON.stringify([selected.phone,product,quantity,amount,fields.method.value,fields.last.value]);
+    const id=sessionStorage.getItem(key)||crypto.randomUUID();
+    sessionStorage.setItem(key,id);
+    const ok=await sharedAction('/api/orders/renew',{id,phone:selected.phone,product,quantity,amount,method:fields.method.value,transferLastFive:fields.last.value});
+    if(ok){sessionStorage.removeItem(key);announce('已收款並發券，可查看會員票券與結帳紀錄。');}
+  };
+  box.append(summary);
+  for(const order of state.checkoutOrders.filter(o=>o.registryMember==='legacy:'+selected.phone&&!o.confirmedAt)){
+    const button=document.createElement('button');
+    button.type='button';button.textContent='核對待付款訂單：'+order.ids.map(ticketName).join('、')+' · '+money(order.total);
+    button.onclick=()=>{staffPage='orders';orderPaymentFilter='pending';orderSearchQuery=order.id;orderPage=1;refresh();if(get('orders-search'))get('orders-search').value=order.id;};
+    box.append(button);
+  }
+  box.append(form);
+  return box;
+}
+
 function renderRegistryMatches(query,list,detail) {
   if(get('staff-member-lookup').dataset.deskSession!=='active') return false;
   const token='desk';
@@ -1669,6 +1710,7 @@ function renderRegistryMatches(query,list,detail) {
   }
   panel.classList.add('registry-member-card');
   add('h2',selected.name);
+  panel.append(registryRenewalForm(selected));
   const facts=document.createElement('dl');
   facts.className='ticket-facts';
   panel.append(facts);
@@ -1740,7 +1782,7 @@ function renderRegistryMatches(query,list,detail) {
         const form=document.createElement('form');
         form.dataset.lessonCharge=item.id;
         form.dataset.lessonPhone=selected.phone;
-        form.innerHTML='<label>課券<select name="ticket" required><option value="">請選票券</option></select></label>'+
+        form.innerHTML='<label>課券<select name="ticket" required><option value="">選課券類型，同類先扣近效期</option></select></label>'+
           '<button type="submit">扣 1 堂</button><p role="status"></p>';
         selected.tickets.forEach((ticket,index)=>{
           const label=String(ticket.ticket||'');
@@ -1779,13 +1821,13 @@ function renderRegistryMatches(query,list,detail) {
   }
   const owner='legacy:'+selected.phone;
   const eligible=selected.tickets.map((ticket,index)=>[index,ticket]).filter(([,ticket])=>
-    /^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())&&Number(ticket.remaining)>0);
+    (/^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())||membershipTicketIds.has(ticket.product))&&Number(ticket.remaining)>0);
   if(draft&&eligible.length) {
     add('h3','代訂球位');
     const form=document.createElement('form');
     form.dataset.registryBooking=selected.phone;
     form.innerHTML=
-      select('計次券','ticket',eligible.map(([index,ticket])=>[index,escapeHtml(ticket.ticket)+' · 剩 '+Number(ticket.remaining)]))+
+      select('計次券','ticket',[[eligible[0][0],'依到期日優先扣點']])+
       select('球道','court',indexed(courts).slice(0,2),draft?.court)+
       '<label>日期<input type="date" name="date" value="'+(draft?.date||taipei(new Date()))+'" required></label>'+
       select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),draft?.start??13)+
@@ -2275,7 +2317,7 @@ function renderOrders() {
     '<button type="button" data-order-page="1"'+(orderPage===pages?' disabled':'')+'>下一頁</button>':'';
   get('orders-results').innerHTML=pageOrders.length?
     pageOrders.map(order=>{
-      const label=order.ids.every(id=>id.startsWith('rental-'))?'確認收款並發券':'確認收款';
+      const label=order.registryMember?'確認收款並發券':order.ids.every(id=>id.startsWith('rental-'))?'確認收款並發券':'確認收款';
       const hasCourses=order.pendingItems?.some(id=>/^(private-|pair-|flex-|adult-group$)/.test(id));
       const needsPair=order.pendingItems?.some(id=>id.startsWith('pair-'));
       const issueButton=order.confirmedAt&&hasCourses
@@ -2286,7 +2328,7 @@ function renderOrders() {
           '<p class="hint" data-pair-search-empty role="status" hidden>找不到符合姓名的學員。</p>':'')+
           '<button type="button" class="primary" data-issue-courses="'+order.id+'">'+
           (needsPair?'發放一對二票卡':'發放票卡')+'</button></div>':'';
-      const adultStartForm=order.source==='member-shop'
+      const adultStartForm=order.registryIssuedAt?'<p>已發放至會員帳戶</p>':order.source==='member-shop'
         ?'<p>正式會員訂單，請於收款後核對會員與應發課券。</p>'
         :order.courseIssuedAt&&order.ids.includes('adult-group')
         ?'<form class="adult-start" data-order="'+order.id+'" novalidate><label>成人團班首次上課日期（可先填預定日期）'+
@@ -2404,7 +2446,7 @@ get('staff-orders').addEventListener('submit',async event=>{
   const id=form.dataset.order;
   const {amount,method,transferLastFive}=Object.fromEntries(new FormData(form));
   paymentDrafts.set(id,{amount,method,transferLastFive});
-  if(await sharedAction('/api/orders/confirm',{id,amount:Number(amount),method,transferLastFive})) {
+  if(await sharedAction(state.checkoutOrders.find(o=>o.id===id)?.registryMember?'/api/orders/collect':'/api/orders/confirm',{id,amount:Number(amount),method,transferLastFive})) {
     paymentDrafts.delete(id);
     const order=state.checkoutOrders.find(item=>item.id===id);
     orderPaymentFilter='paid';
