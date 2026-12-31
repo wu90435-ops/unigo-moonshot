@@ -393,13 +393,23 @@ def start_line_flow(flow_cookie):
         proof = staff_flow_signer().dumps([state, nonce])
         content = (f'<a id="next" href="{escape(auth.location)}" data-proof="{escape(proof)}" '
                    f'data-state="{escape(state)}">繼續使用 LINE 登入</a>')
-        response = staff_flow_page(content, """
+        response = staff_flow_page(content, r"""
             const link = document.getElementById('next');
             try {
                 localStorage.setItem('unigo.staff.flow', JSON.stringify({
                     state: link.dataset.state, proof: link.dataset.proof
                 }));
             } catch (_) { /* The HttpOnly cookie can still complete the login. */ }
+            // iPadOS may identify as a Mac when Safari requests desktop sites.
+            const ua = navigator.userAgent;
+            const ipad = /iPad/.test(ua) ||
+                (/Macintosh/.test(ua) && navigator.maxTouchPoints > 0);
+            const authorization = new URL(link.href);
+            if (ipad && /Safari\//.test(ua) && !/Line\//i.test(ua)) {
+                authorization.searchParams.set('disable_auto_login', 'true');
+                authorization.searchParams.set('initial_amr_display', 'lineqr');
+                link.href = authorization.href;
+            }
             location.replace(link.href);
         """)
     else:
