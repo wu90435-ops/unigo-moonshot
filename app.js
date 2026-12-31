@@ -2283,10 +2283,10 @@ let orderPage=1;
 function visibleOrders(orders, paymentFilter, query) {
   const terms=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   return orders.slice().reverse().filter(order=>{
-    if(Boolean(order.confirmedAt)!==(paymentFilter==='paid')) return false;
+    if(paymentFilter!=='void' && Boolean(order.confirmedAt)!==(paymentFilter==='paid')) return false;
     if(!terms.length) return true;
     const fields=[members[order.member],order.memberName,order.id,order.createdAt,order.confirmedAt,
-      order.transferLastFive,order.reference,...order.ids.map(ticketName)];
+      order.transferLastFive,order.reference,order.voidReason,order.voidedAt,...order.ids.map(ticketName)];
     const text=fields.filter(value=>value!=null).join(' ').toLocaleLowerCase();
     return terms.every(term=>text.includes(term));
   });
@@ -2297,7 +2297,8 @@ function renderOrders() {
   if(!get('orders-search')) {
     panel.innerHTML='<nav aria-label="付款狀態" class="member-switch">'+
       '<button type="button" data-order-payment="pending">待確認付款</button>'+
-      '<button type="button" data-order-payment="paid">已付款</button></nav>'+
+      '<button type="button" data-order-payment="paid">已付款</button>'+
+      '<button type="button" data-order-payment="void">作廢紀錄</button></nav>'+
       '<label>搜尋訂單 <input type="search" id="orders-search" maxlength="100" placeholder="會員姓名、品項、訂單編號或日期"></label>'+
       '<p id="orders-count" role="status"></p><div id="orders-results"></div>'+
       '<nav id="orders-pagination" class="member-actions" aria-label="訂單分頁"></nav>';
@@ -2306,7 +2307,8 @@ function renderOrders() {
   panel.querySelectorAll('[data-order-payment]').forEach(button=>{
     button.setAttribute('aria-pressed',String(button.dataset.orderPayment===orderPaymentFilter));
   });
-  const matches=visibleOrders(state.checkoutOrders,orderPaymentFilter,orderSearchQuery);
+  const orders=orderPaymentFilter==='void'?(state.voidedOrders||[]):state.checkoutOrders;
+  const matches=visibleOrders(orders,orderPaymentFilter,orderSearchQuery);
   const pages=Math.max(1,Math.ceil(matches.length/ordersPerPage));
   orderPage=Math.min(orderPage,pages);
   const pageOrders=matches.slice((orderPage-1)*ordersPerPage,orderPage*ordersPerPage);
@@ -2317,6 +2319,12 @@ function renderOrders() {
     '<button type="button" data-order-page="1"'+(orderPage===pages?' disabled':'')+'>下一頁</button>':'';
   get('orders-results').innerHTML=pageOrders.length?
     pageOrders.map(order=>{
+      if(order.voidedAt) {
+        return '<div class="row"><strong>'+escapeHtml(order.memberName||members[order.member]||'會員')+' · '+money(order.total)+'</strong>'+
+          '<p>訂單編號 '+escapeHtml(order.id)+'</p><p>'+order.ids.map(ticketName).map(escapeHtml).join('、')+'</p>'+
+          '<p>作廢時間 '+escapeHtml(order.voidedAt.slice(0,16).replace('T',' '))+'</p>'+
+          '<p>作廢原因：'+escapeHtml(order.voidReason)+'</p></div>';
+      }
       const label=order.registryMember?'確認收款並發券':order.ids.every(id=>id.startsWith('rental-'))?'確認收款並發券':'確認收款';
       const hasCourses=order.pendingItems?.some(id=>/^(private-|pair-|flex-|adult-group$)/.test(id));
       const needsPair=order.pendingItems?.some(id=>id.startsWith('pair-'));
@@ -2347,8 +2355,8 @@ function renderOrders() {
         '<p>'+orderStatus(order)+'</p>'+(order.confirmedAt?'<p>'+paymentSummary(order)+'</p>'+
           (order.paymentMethod==='transfer'?'<p>匯款帳號後 5 碼：'+(order.transferLastFive||'未記錄')+'</p>':'')+
           '<p>'+order.confirmedBy+' · '+order.confirmedAt.slice(0,16).replace('T',' ')+'</p>':
-          paymentForm(order,label))+issueButton+issuedRecord+adultStartForm+refundForm(order)+'</div>';
-    }).join(''):'<p>'+(orderSearchQuery.trim()?'找不到符合的訂單。':orderPaymentFilter==='paid'?'目前沒有已付款訂單。':'目前沒有待確認付款的訂單。')+'</p>';
+          paymentForm(order,label)+'<button type="button" data-void-order="'+escapeHtml(order.id)+'">作廢訂單</button>')+issueButton+issuedRecord+adultStartForm+refundForm(order)+'</div>';
+    }).join(''):'<p>'+(orderSearchQuery.trim()?'找不到符合的訂單。':orderPaymentFilter==='void'?'目前沒有作廢紀錄。':orderPaymentFilter==='paid'?'目前沒有已付款訂單。':'目前沒有待確認付款的訂單。')+'</p>';
   for(const [id,message] of adultStartMessages) showAdultStartMessage(id,message);
   for(const search of get('staff-orders').querySelectorAll('[data-pair-recipient-search]')) {
     const issuance=search.closest('[data-course-issuance]');
@@ -2362,7 +2370,20 @@ get('staff-orders').addEventListener('input',event=>{
   orderPage=1;
   renderOrders();
 });
-get('staff-orders').addEventListener('click',event=>{
+get('staff-orders').addEventListener('click',async event=>{
+  const voidButton=event.target.closest('[data-void-order]');
+  if(voidButton) {
+    if(pending||role()!=='desk') return;
+    const id=voidButton.dataset.voidOrder;
+    const reason=window.prompt('作廢訂單 '+id+'？請填寫作廢原因（最多 200 字），按確定送出。');
+    if(reason===null) return;
+    if(!reason.trim()||reason.trim().length>200) return warn('請填寫 1 到 200 字的作廢原因。');
+    if(await sharedAction('/api/orders/void',{id,reason:reason.trim()})) {
+      paymentDrafts.delete(id);
+      announce('訂單已移至作廢紀錄。');
+    }
+    return;
+  }
   const filter=event.target.closest('[data-order-payment]');
   if(filter) {
     orderPaymentFilter=filter.dataset.orderPayment;

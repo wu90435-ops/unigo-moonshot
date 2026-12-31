@@ -357,6 +357,10 @@ def api(operation):
     if not database_url:
         return handler.reply(503, {"error": "試用資料庫尚未設定。"})
     try:
+        if request.method == "POST" and operation == "orders/void":
+            handler.staff_actor = staff_charge_actor(request.cookies.get(DESK_COOKIE))
+            if not handler.staff_actor:
+                return {"error": "請重新登入櫃檯。"}, 401
         if request.method == "POST" and operation in ("orders/renew", "orders/collect"):
             body = request.get_json(silent=True)
             if not isinstance(body, dict):
