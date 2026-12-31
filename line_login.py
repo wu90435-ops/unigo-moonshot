@@ -385,17 +385,36 @@ def start_line_flow(flow_cookie):
     if not channel.isdecimal() or not os.environ.get("LINE_CHANNEL_SECRET"):
         return message("LINE 登入尚未完成設定。", 503, staff=flow_cookie == STAFF_FLOW_COOKIE)
     state, nonce = token_urlsafe(32), token_urlsafe(32)
-    params = {
-        "response_type": "code", "client_id": channel, "redirect_uri": CALLBACK,
-        "state": state, "nonce": nonce, "scope": "openid profile",
-    }
-    if flow_cookie == STAFF_FLOW_COOKIE and request.args.get("method") == "qr":
-        params.update(disable_auto_login="true", initial_amr_display="lineqr")
-    response = redirect("https://access.line.me/oauth2/v2.1/authorize?" + urlencode(params))
+    qr = flow_cookie == STAFF_FLOW_COOKIE and request.args.get("method") == "qr"
+    if qr:
+        response = redirect("/staff/line/qr/continue")
+    else:
+        response = line_authorization(channel, state, nonce)
     response.set_cookie(flow_cookie, f"{state}.{nonce}", max_age=600,
                         secure=True, httponly=True, samesite="Lax", path="/")
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
+
+
+def line_authorization(channel, state, nonce, qr=False):
+    params = {
+        "response_type": "code", "client_id": channel, "redirect_uri": CALLBACK,
+        "state": state, "nonce": nonce, "scope": "openid profile",
+    }
+    if qr:
+        params.update(disable_auto_login="true", initial_amr_display="lineqr", prompt="login")
+    response = redirect("https://access.line.me/oauth2/v2.1/authorize?" + urlencode(params))
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@line_login.get("/staff/line/qr/continue")
+def continue_staff_qr():
+    state, _, nonce = request.cookies.get(STAFF_FLOW_COOKIE, "").partition(".")
+    if not state or not nonce:
+        return message("前往 LINE 前，瀏覽器未帶回工作台的登入 Cookie。", 400, staff=True)
+    return line_authorization(os.environ.get("LINE_CHANNEL_ID", ""), state, nonce, qr=True)
 
 
 @line_login.get("/member/line/callback")
@@ -411,7 +430,9 @@ def callback():
     secret = os.environ.get("LINE_CHANNEL_SECRET")
     if (not state or not nonce or not returned_state.isascii()
             or not compare_digest(state, returned_state)):
-        response = message('登入連線已過期。工作人員請<a href="/desk/lookup">重新登入工作台</a>。', 400, staff=staff)
+        detail = ("登入返回時未收到此次登入的 Cookie。" if not state and not staff_state
+                  else "登入返回資料與瀏覽器目前的登入紀錄不相符。")
+        return message(detail + ' 工作人員請<a href="/desk/lookup">重新登入工作台</a>。', 400, staff=staff)
     elif request.args.get("error") or not code:
         response = message("LINE 登入未完成，可以返回重試。", 400, staff=staff)
     elif not channel.isdecimal() or not secret:
