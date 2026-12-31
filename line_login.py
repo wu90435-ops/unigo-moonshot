@@ -1,16 +1,18 @@
 """LINE Login test entry point for the UNIGO member portal."""
 
+import hmac
 import json
 import os
 from hashlib import sha256
 from html import escape
 import re
-from secrets import compare_digest, randbelow, token_urlsafe
+from secrets import compare_digest, randbelow, token_bytes, token_urlsafe
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from flask import Blueprint, Response, g, redirect, request
-from itsdangerous import BadData, URLSafeTimedSerializer
+from itsdangerous import BadData, TimestampSigner, URLSafeTimedSerializer
 import psycopg
 from psycopg import Error as DatabaseError
 
@@ -19,6 +21,9 @@ CALLBACK = "https://unigo-moonshot.vercel.app/member/line/callback"
 FLOW_COOKIE = "__Host-unigo-line-flow"
 MEMBER_COOKIE = "__Host-unigo-line-member"
 STAFF_FLOW_COOKIE = "__Host-unigo-staff-line-flow"
+STAFF_RETURN_COOKIE = "__Host-unigo-staff-return"
+STAFF_RETURN_PREFIX = "staff2"
+FLOW_LIFETIME = 600
 DESK_COOKIE = "__Host-unigo-desk"
 STAFF_TOKEN_PREFIX = "line:"
 
@@ -35,13 +40,16 @@ def call_line(path, values):
 
 
 def message(text, status=200, *, staff=False):
+    title = "UNIGO 工作台登入" if staff else "UNIGO 會員 LINE 登入"
+    container = '<main class="staff-signin">' if staff else "<main>"
+    content = f'<section class="panel">{text}</section>' if staff else f"<p>{text}</p>"
     back = ('<p><a href="/desk/lookup">返回工作台登入</a></p>' if staff else
             '<p><a href="/member/line">返回 LINE 登入</a></p>')
     return Response(
         '<!doctype html><html lang="zh-Hant"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        '<title>UNIGO 會員 LINE 登入</title><link rel="stylesheet" href="/style.css">'
-        '<main><h1>UNIGO X MOONSHOT</h1><p>' + text + '</p>' +
+        f'<title>{title}</title><link rel="stylesheet" href="/style.css">'
+        f'{container}<h1>UNIGO X MOONSHOT</h1>{content}' +
         back + '</main></html>',
         status=status, mimetype="text/html",
         headers={"Referrer-Policy": "no-referrer", "Cache-Control": "private, no-store"},
@@ -381,30 +389,67 @@ def start():
     return start_line_flow(FLOW_COOKIE)
 
 
+def staff_return_signer():
+    return TimestampSigner(os.environ["LINE_CHANNEL_SECRET"], salt="unigo.staff.return.v1",
+                           digest_method=sha256)
+
+
+def valid_staff_return(state):
+    if not re.fullmatch(STAFF_RETURN_PREFIX + r"[0-9a-f]{1,190}", state):
+        return False
+    try:
+        signed = bytes.fromhex(state.removeprefix(STAFF_RETURN_PREFIX))
+        staff_return_signer().unsign(signed, max_age=FLOW_LIFETIME)
+    except (BadData, ValueError, KeyError):
+        return False
+    return True
+
+
+def staff_return_nonce(state, pin):
+    # A separate tab must reproduce the original OIDC nonce. Only LINE's single-use
+    # code exchange and verified ID token can confirm the PIN, never state alone.
+    key = os.environ["LINE_CHANNEL_SECRET"].encode()
+    value = f"unigo.staff.return.nonce.v1:{state}:{pin}".encode("ascii")
+    return hmac.new(key, value, sha256).hexdigest()
+
+
 def start_line_flow(flow_cookie):
     channel = os.environ.get("LINE_CHANNEL_ID", "")
     if not channel.isdecimal() or not os.environ.get("LINE_CHANNEL_SECRET"):
         return message("LINE 登入尚未完成設定。", 503, staff=flow_cookie == STAFF_FLOW_COOKIE)
-    state, nonce = token_urlsafe(32), token_urlsafe(32)
-    qr = flow_cookie == STAFF_FLOW_COOKIE and request.args.get("method") == "qr"
     if flow_cookie == STAFF_FLOW_COOKIE:
-        state = "staff_" + state
+        qr = request.args.get("method") == "qr"
+        if qr:
+            state, nonce = "staff_" + token_urlsafe(32), token_urlsafe(32)
+            instructions = ""
+            label = "前往 LINE 顯示 QR Code"
+        else:
+            # Keep the state alphanumeric and separate from the private confirmation code.
+            state = STAFF_RETURN_PREFIX + staff_return_signer().sign(token_bytes(16)).hex()
+            pin = f"{randbelow(1_000_000):06d}"
+            nonce = staff_return_nonce(state, pin)
+            instructions = (
+                '<h2>工作台登入</h2><p>請先記下這組確認碼，再開啟 LINE。</p>'
+                f'<strong class="staff-pin">{pin}</strong>'
+                '<p>返回後，若工作台要求確認，請輸入這組數字。有效時間為 10 分鐘。</p>'
+            )
+            label = "開啟 LINE 繼續登入"
         auth = line_authorization(channel, state, nonce, qr=qr)
         proof = staff_flow_signer().dumps([state, nonce])
-        label = "前往 LINE 顯示 QR Code" if qr else "開啟 LINE 繼續登入"
-        content = (f'<a id="next" href="{escape(auth.location)}" data-proof="{escape(proof)}" '
+        content = (f'{instructions}<a id="next" href="{escape(auth.location)}" data-proof="{escape(proof)}" '
                    f'data-state="{escape(state)}">{label}</a>')
         response = staff_flow_page(content, """
             const link = document.getElementById('next');
-            try {
-                localStorage.setItem('unigo.staff.flow', JSON.stringify({
-                    state: link.dataset.state, proof: link.dataset.proof
-                }));
-            } catch (_) { /* The HttpOnly cookie can still complete the login. */ }
+            const flow = JSON.stringify({state: link.dataset.state, proof: link.dataset.proof});
+            for (const storage of ['sessionStorage', 'localStorage']) {
+                try { window[storage].setItem('unigo.staff.flow', flow); }
+                catch (_) { /* Storage may be disabled or isolated. */ }
+            }
         """ + ("location.replace(link.href);" if qr else ""))
     else:
+        state, nonce = token_urlsafe(32), token_urlsafe(32)
         response = line_authorization(channel, state, nonce)
-    response.set_cookie(flow_cookie, f"{state}.{nonce}", max_age=600,
+    response.set_cookie(flow_cookie, f"{state}.{nonce}", max_age=FLOW_LIFETIME,
                         secure=True, httponly=True, samesite="Lax", path="/")
     response.headers["Referrer-Policy"] = "no-referrer"
     return response
@@ -456,16 +501,61 @@ def resume_staff_flow(state, code):
                '<input type="hidden" name="proof"></form>')
     return staff_flow_page(content, """
         const form = document.getElementById('resume');
-        try {
-            const flow = JSON.parse(localStorage.getItem('unigo.staff.flow'));
-            if (flow && flow.state === form.elements.state.value) {
-                form.elements.proof.value = flow.proof;
-                localStorage.removeItem('unigo.staff.flow');
-            }
-        } catch (_) { /* The same-origin form also retries the original cookie. */ }
+        for (const storage of ['sessionStorage', 'localStorage']) {
+            try {
+                const store = window[storage];
+                const flow = JSON.parse(store.getItem('unigo.staff.flow'));
+                if (flow && flow.state === form.elements.state.value) {
+                    form.elements.proof.value = flow.proof;
+                    store.removeItem('unigo.staff.flow');
+                }
+            } catch (_) { /* The same-origin form also retries the original cookie. */ }
+        }
         history.replaceState(null, '', '/staff/line/complete');
         form.submit();
     """)
+
+
+def staff_confirmation_form(state, code):
+    content = (
+        '<h2>確認工作台登入</h2>'
+        '<p>請輸入開啟 LINE 前，這台裝置上顯示的 6 位數字。</p>'
+        '<form method="post" action="/staff/line/confirm">'
+        f'<input type="hidden" name="state" value="{escape(state)}">'
+        f'<input type="hidden" name="code" value="{escape(code)}">'
+        '<label>確認碼<input name="pin" type="text" inputmode="numeric" pattern="[0-9]{6}" '
+        'maxlength="6" autocomplete="off" required></label>'
+        '<button class="primary" type="submit">確認登入</button></form>'
+        '<a href="/staff/line/start">忘記確認碼，重新登入</a>'
+    )
+    response = staff_flow_page(content, """
+        const form = document.querySelector('form');
+        form.addEventListener('submit', () => {
+            form.querySelector('button').disabled = true;
+        });
+    """)
+    # Check that this tab can retain the session cookie before spending the LINE code.
+    response.set_cookie(STAFF_RETURN_COOKIE, staff_token_hash(state + "." + code),
+                        max_age=FLOW_LIFETIME, secure=True, httponly=True, samesite="Lax", path="/")
+    return response
+
+
+@line_login.post("/staff/line/confirm")
+def confirm_staff_return():
+    if request.headers.get("Origin") != CALLBACK.split("/member/")[0]:
+        return message("請從工作台重新登入。", 403, staff=True)
+    state = request.form.get("state", "")
+    code = request.form.get("code", "")
+    pin = request.form.get("pin", "")
+    if not valid_staff_return(state) or not code or not re.fullmatch(r"[0-9]{6}", pin):
+        return message("登入資料不完整或已過期，請重新登入。", 400, staff=True)
+    cookie = request.cookies.get(STAFF_RETURN_COOKIE, "")
+    if not cookie:
+        return message("這個分頁無法儲存登入 Cookie。請在 Safari 一般分頁允許 Cookie 後重新登入。",
+                       400, staff=True)
+    if not cookie.isascii() or not compare_digest(cookie, staff_token_hash(state + "." + code)):
+        return message("請使用最近一次開啟的工作台登入分頁。", 400, staff=True)
+    return finish_line_flow(code, staff_return_nonce(state, pin), True, STAFF_RETURN_COOKIE)
 
 
 @line_login.post("/staff/line/complete")
@@ -474,31 +564,41 @@ def complete_staff_flow():
         return message("請從工作台重新登入。", 403, staff=True)
     state = request.form.get("state", "")
     code = request.form.get("code", "")
-    if not re.fullmatch(r"staff_[A-Za-z0-9_-]{43}", state) or not code:
+    can_confirm = valid_staff_return(state)
+    if not code or not (can_confirm or re.fullmatch(r"staff_[A-Za-z0-9_-]{43}", state)):
         return message("登入資料不完整，請重新登入。", 400, staff=True)
     cookie_state, _, nonce = request.cookies.get(STAFF_FLOW_COOKIE, "").partition(".")
-    if not nonce or not compare_digest(cookie_state, state):
+    if not nonce or not cookie_state.isascii() or not compare_digest(cookie_state, state):
+        proof = request.form.get("proof", "")
+        if not proof and can_confirm:
+            return staff_confirmation_form(state, code)
         try:
-            saved_state, nonce = staff_flow_signer().loads(request.form.get("proof", ""), max_age=600)
+            saved_state, nonce = staff_flow_signer().loads(proof, max_age=FLOW_LIFETIME)
         except (BadData, KeyError, ValueError, TypeError):
-            return message("找不到這次登入的裝置紀錄，或紀錄已過期。請在原本的 Safari 分頁重新登入。", 400, staff=True)
+            return message('這次登入已失效。請<a href="/staff/line/start">重新取得工作台確認碼</a>。',
+                           400, staff=True)
         if not compare_digest(saved_state, state):
             return message("登入資料與裝置紀錄不符，請重新登入。", 400, staff=True)
+        # A different tab may already have started a newer login.
+        return finish_line_flow(code, nonce, True, None)
     return finish_line_flow(code, nonce, True, STAFF_FLOW_COOKIE)
 
 
 @line_login.get("/member/line/callback")
 def callback():
     returned_state = request.args.get("state", "")
+    direct = len(returned_state) > 43 and returned_state.startswith(STAFF_RETURN_PREFIX)
+    if direct and not valid_staff_return(returned_state):
+        return message("這次工作台登入已失效，請重新登入。", 400, staff=True)
     staff_state, _, staff_nonce = request.cookies.get(STAFF_FLOW_COOKIE, "").partition(".")
-    staff = bool(staff_state and staff_nonce and returned_state.isascii()
+    staff = bool(staff_state and staff_nonce and staff_state.isascii() and returned_state.isascii()
                  and compare_digest(staff_state, returned_state))
     flow_cookie = STAFF_FLOW_COOKIE if staff else FLOW_COOKIE
     state, _, nonce = request.cookies.get(flow_cookie, "").partition(".")
     code = request.args.get("code", "")
     if (not state or not nonce or not returned_state.isascii()
             or not compare_digest(state, returned_state)):
-        if re.fullmatch(r"staff_[A-Za-z0-9_-]{43}", returned_state):
+        if direct or re.fullmatch(r"staff_[A-Za-z0-9_-]{43}", returned_state):
             if code and not request.args.get("error"):
                 return resume_staff_flow(returned_state, code)
             return message("LINE 登入未完成，可以返回重試。", 400, staff=True)
@@ -532,7 +632,12 @@ def finish_line_flow(code, nonce, staff, flow_cookie):
                 response = new_staff_session(channel, claims["sub"])
             else:
                 response = new_member_session(channel, claims["sub"])
-        except (OSError, TimeoutError, ValueError, KeyError, TypeError, DatabaseError):
-            response = message("暫時無法驗證 LINE 登入，請重新開始。", 502, staff=staff)
-    response.delete_cookie(flow_cookie, secure=True, httponly=True, samesite="Lax", path="/")
+        except (OSError, ValueError, KeyError, TypeError, DatabaseError) as error:
+            invalid_login = isinstance(error, ValueError) or (isinstance(error, HTTPError) and error.code == 400)
+            if flow_cookie == STAFF_RETURN_COOKIE and invalid_login:
+                response = message("確認碼不符或 LINE 授權已失效，請重新登入並使用新的確認碼。", 400, staff=True)
+            else:
+                response = message("暫時無法驗證 LINE 登入，請重新開始。", 502, staff=staff)
+    if flow_cookie:
+        response.delete_cookie(flow_cookie, secure=True, httponly=True, samesite="Lax", path="/")
     return response
