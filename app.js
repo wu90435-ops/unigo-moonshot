@@ -827,6 +827,9 @@ get('member-front').addEventListener('change',event=>{
 const isGroup = kind => kind==='團體課'||kind==='彈性團班';
 const isClass = kind => kind==='一對一'||kind==='一對二'||isGroup(kind);
 const role = () => get('role').value;
+// Numeric member IDs remain stable for historical bookings.
+const signedInDesk = get('staff-member-lookup').dataset.deskSession==='active';
+const selectableMembers = signedInDesk ? [] : members;
 const options = (list, value) => list.map(([id,name,disabled]) => '<option value="'+id+'"'+(String(id)===String(value)?' selected':'')+(disabled?' disabled':'')+'>'+name+'</option>').join('');
 const indexed = list => list.map((name,id)=>[id,name]);
 const select = (label,name,list,value) => '<label>'+label+'<select name="'+name+'">'+options(list,value)+'</select></label>';
@@ -849,7 +852,7 @@ function collision(date,court,start,end,coach) {
 }
 function rentalMemberPicker() {
   return '<details class="wide" data-rental-member-picker><summary>會員：'+
-    escapeHtml(members[view.member]||'選擇會員')+'</summary>'+
+    escapeHtml((editId?members:selectableMembers)[view.member]||'選擇會員')+'</summary>'+
     '<label>搜尋會員<input type="search" data-rental-member-search maxlength="80" placeholder="姓名、暱稱或手機"></label>'+
     '<div class="member-actions" data-rental-member-results></div></details>';
 }
@@ -867,7 +870,7 @@ function searchRentalMembers(input) {
     button.addEventListener('click',choose);
     list.append(button);
   }
-  members.forEach((name,id)=>{
+  selectableMembers.forEach((name,id)=>{
     if(!name.includes(query)) return;
     addChoice(name,()=>{
       view.member=id;
@@ -919,7 +922,7 @@ function searchRentalMembers(input) {
 function studentPicker() {
   return '<fieldset class="wide student-picker"><legend>學員</legend>'+
     '<label>搜尋學員姓名<input type="search" data-student-search placeholder="輸入姓名或姓氏"></label>'+
-    '<p class="hint" data-student-selection></p><div class="student-options">'+members.map((name,id)=>
+    '<p class="hint" data-student-selection></p><div class="student-options">'+selectableMembers.map((name,id)=>
       '<label data-student-option="'+id+'"><input type="checkbox" name="students" value="'+id+'"'+
       (view.students.includes(id)?' checked':'')+'> '+name+'</label>').join('')+
     '</div><p class="hint" data-no-students hidden>查無符合的學員。</p></fieldset>';
@@ -946,7 +949,7 @@ function dayBlockStart(date) {
 function refresh() {
   renderedDay=taipei(new Date());
   const mode=role();
-  const canScheduleStudents=mode==='desk'&&get('staff-member-lookup').dataset.deskSession==='active';
+  const canScheduleStudents=mode==='desk'&&signedInDesk;
   if(canScheduleStudents&&!editId&&isClass(view.kind)) view.kind='場租';
   const kind=mode==='member'?'場租':view.kind;
   const lesson=isClass(kind);
@@ -1023,6 +1026,7 @@ function refresh() {
   }
   if(!starts.includes(view.start)) view.start=starts[0];
   if(multiBlock) for(const hour of blockHours) if(!starts.includes(hour)) blockHours.delete(hour);
+  const needsRegistryMember=canScheduleStudents&&!editId&&kind==='場租';
   const rentalMember=mode==='member'?demoMember:view.member;
   const rentalPlan=state.memberships[rentalMember];
   const canUsePlan=covered(rentalMember,view.date);
@@ -1049,9 +1053,9 @@ function refresh() {
     select('場地','court',availableCourts,view.court)+
     (multiBlock?select('封鎖方式','blockMode',[['day','整天'],['hours','指定時段']],blockMode):lesson?select('時長','duration',lessonDurations.map(hours=>[hours,hours+' 小時']),view.duration):
       select('時長','duration',Array.from({length:isBlock(kind)?24:8},(_,i)=>[i+1,(i+1)+' 小時']),view.duration))+
-    (kind==='場租'?select('預約球位方式','payment',rentalMethods,selectedTopUp?.payment??(planPayment?'plan':'ticket')):'')+
+    (kind==='場租'&&!needsRegistryMember?select('預約球位方式','payment',rentalMethods,selectedTopUp?.payment??(planPayment?'plan':'ticket')):'')+
     (mode==='member'?'<div class="wide"><button type="button" data-member-page="tickets" data-show-memberships>查看月繳、季繳與年繳方案</button></div>':'')+
-    (kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
+    (needsRegistryMember?'<p class="wide hint">請搜尋並選擇會員，再到會員資料頁選券並確認預約。</p>':kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
     (kind==='彈性團班'?'<label>開放名額<input type="number" name="capacity" min="1" max="4" step="1" value="'+
       (Math.min(view.capacity??3,4))+'" required></label>':lesson?studentPicker():'')+
     (kind==='一對二'?select('一對二課卡持有人','pairMode',[
@@ -1063,10 +1067,15 @@ function refresh() {
     '<div class="wide"><p>'+(multiBlock?'封鎖時段（可複選，每格 1 小時） · 已選 '+blockHours.size+' 格':'開始時間')+'</p><div class="slots">'+
     (starts.length?starts.map(hour=>'<button type="button" data-'+(multiBlock?'block-hour':'start')+'="'+hour+'" aria-pressed="'+
       (multiBlock?blockHours.has(hour):view.start===hour)+'">'+clock(hour)+(multiBlock?'–'+clock(hour+1):'')+'</button>').join(''):'<p>沒有可預約的時段</p>')+'</div></div>')+
-    '<button class="wide primary"'+((wholeDay?dayStart===undefined||dayConflict:multiBlock?!blockHours.size:view.start===undefined)?' disabled':'')+'>'+(editId?'儲存修改':lesson?'排課並保留場地':kind===publicPauseKind?'暫停自助預約':kind==='封鎖'?'封鎖時段':'確認預約 · 扣 '+quotedCost+' 點')+'</button>'+
+    (needsRegistryMember?'<button type="button" class="wide primary" data-find-member>搜尋會員</button>':
+    '<button class="wide primary"'+((wholeDay?dayStart===undefined||dayConflict:multiBlock?!blockHours.size:view.start===undefined)?' disabled':'')+'>'+(editId?'儲存修改':lesson?'排課並保留場地':kind===publicPauseKind?'暫停自助預約':kind==='封鎖'?'封鎖時段':'確認預約 · 扣 '+quotedCost+' 點')+'</button>')+
     (editId?'<button type="button" class="wide" id="stop-edit">返回新增</button>':'');
   const rentalSearch=get('form').querySelector('[data-rental-member-search]');
   if(rentalSearch) searchRentalMembers(rentalSearch);
+  if(needsRegistryMember) get('form').querySelector('[data-find-member]').onclick=()=>{
+    rentalSearch.closest('details').open=true;
+    rentalSearch.focus();
+  };
   if(lesson&&kind!=='彈性團班') {
     get('form').querySelector('[data-student-search]').value=studentQuery;
     updateStudentPicker();
@@ -1118,7 +1127,7 @@ function showCalendarBooking(item,mode) {
   const withRoster=mode==='desk'||(isClass(item.kind)&&item.coach===view.coach);
   const people=item.kind==='場租'?[item.member]:item.students??[];
   const names=item.registryMember?'<p>'+escapeHtml(item.registryName)+'</p>':withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
-    (mode==='desk'?'<button type="button" data-calendar-member="'+member+'">'+members[member]+'</button>':
+    (signedInDesk?members[member]:mode==='desk'?'<button type="button" data-calendar-member="'+member+'">'+members[member]+'</button>':
       coachStudentDetails(member))+
     '</li>').join('')+'</ul>':'';
   calendarBookingDialog.innerHTML='<h2 id="calendar-booking-title">'+bookingKindLabel(item.kind)+'</h2>'+
@@ -1377,6 +1386,7 @@ get('wallet').addEventListener('click',async event=>{
   }
 });
 function renderWallet(mode) {
+  if(signedInDesk) return;
   get('wallet').innerHTML=mode==='member'?'<h2>'+members[demoMember]+'的會員帳戶</h2><div class="points">'+state.points[demoMember]+' 點計次券</div><p>'+membershipLabel(demoMember)+'</p><p>剩餘課程堂數 '+state.lessons[demoMember]+' 堂</p>':
     mode==='desk'?'<h2 class="member-list-title">會員名單</h2>'+members.map((name,i)=>'<div class="row" data-wallet-member="'+i+'"><strong>'+name+'</strong><p>'+state.points[i]+' 點計次券 · '+state.lessons[i]+' 堂</p><p>'+membershipLabel(i)+'</p><button type="button" data-add="'+i+'">加 1 點計次券</button>'+
       membershipForm(i)+topUpAccountContent(i,true)+'</div>').join(''):
@@ -1387,7 +1397,7 @@ function renderWallet(mode) {
 }
 function deskFlexBookingForm(item) {
   if(item.students.length>=Math.min(item.capacity,4)) return '<p>已額滿</p>';
-  const available=indexed(members).filter(([id])=>!item.students.includes(id));
+  const available=indexed(selectableMembers).filter(([id])=>!item.students.includes(id));
   if(!available.length) return '';
   return '<form class="desk-flex-booking" data-class-id="'+item.id+'">'+
     select('代訂會員','member',[['','請選擇會員',true],...available],'')+
@@ -2017,7 +2027,7 @@ get('member-lookup-detail').addEventListener('click',event=>{
 });
 function renderMemberLookup() {
   const query=get('member-lookup-search').value.trim();
-  const results=members.map((name,id)=>({name,id})).filter(({name})=>name.includes(query));
+  const results=selectableMembers.map((name,id)=>({name,id})).filter(({name})=>name.includes(query));
   if(!results.some(({id})=>id===lookupMember)) lookupMember=undefined;
   const list=get('member-lookup-results');
   list.innerHTML=results.map(({name,id})=>
@@ -2025,7 +2035,7 @@ function renderMemberLookup() {
     '" aria-controls="member-lookup-detail">'+name+'</button>').join('');
   const detail=get('member-lookup-detail');
   const hasRegistryDetail=renderRegistryMatches(query,list,detail);
-  if(!list.childElementCount) list.textContent='找不到符合的會員。';
+  if(!list.childElementCount) list.textContent=signedInDesk&&query.length<2?'輸入至少 2 個字元，可查詢會員名單。':'找不到符合的會員。';
   if(hasRegistryDetail) return;
   detail.hidden=lookupMember===undefined;
   if(detail.hidden) {
@@ -2304,7 +2314,7 @@ function filterPairRecipients(issuance) {
   const order=state.checkoutOrders.find(order=>order.id===id);
   const picker=issuance.querySelector('[name=pairRecipient]');
   const query=(pairRecipientQueries.get(id)??'').trim().toLocaleLowerCase();
-  const results=indexed(members).filter(([id,name])=>id!==order.member&&name.toLocaleLowerCase().includes(query));
+  const results=indexed(selectableMembers).filter(([id,name])=>id!==order.member&&name.toLocaleLowerCase().includes(query));
   const selected=pairRecipientDrafts.get(id)??'';
   const value=selected==='representative'||results.some(([id])=>String(id)===selected)?selected:'';
   if(!value) pairRecipientDrafts.delete(id);
@@ -2579,6 +2589,7 @@ get('form').onsubmit=async event=>{
   const kind=role()==='member'?'場租':view.kind;
   const end=start+duration;
   const lesson=isClass(kind);
+  if(signedInDesk&&!editId&&kind==='場租') return;
   const member=role()==='member'?demoMember:view.member;
   const existing=state.items.find(item=>item.id===editId);
   if(editId&&(!existing||!canEditBooking(existing,role()))) return warn('這筆預約已開始或已取消，無法改期。');
@@ -2770,6 +2781,8 @@ if (location.hash === '#desk-member-lookup' && get('desk-import-lookup')) {
 function openSignedInDesk() {
   if(get('staff-member-lookup').dataset.deskSession!=='active') return;
   const picker=get('role');
+  get('wallet-link').hidden=true;
+  get('demo-member').replaceChildren();
   picker.value='desk';
   picker.closest('label').style.display='none';
   view.kind='場租';
