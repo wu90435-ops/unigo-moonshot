@@ -1055,7 +1055,7 @@ function refresh() {
       select('時長','duration',Array.from({length:isBlock(kind)?24:8},(_,i)=>[i+1,(i+1)+' 小時']),view.duration))+
     (kind==='場租'&&!needsRegistryMember?select('預約球位方式','payment',rentalMethods,selectedTopUp?.payment??(planPayment?'plan':'ticket')):'')+
     (mode==='member'?'<div class="wide"><button type="button" data-member-page="tickets" data-show-memberships>查看月繳、季繳與年繳方案</button></div>':'')+
-    (needsRegistryMember?'<p class="wide hint">請搜尋並選擇會員，再到會員資料頁選券並確認預約。</p>':kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
+    (needsRegistryMember?'<p class="wide hint">請搜尋並選擇會員，再到會員資料頁選擇付款方式並確認預約。</p>':kind==='場租'?'<p class="wide hint">'+(selectedTopUp?'儲值每小時 '+selectedTopUp.rate+' 點。':'開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。')+'此次預約扣 '+quotedCost.toLocaleString('zh-TW')+' 點。</p>':'')+
     (kind==='彈性團班'?'<label>開放名額<input type="number" name="capacity" min="1" max="4" step="1" value="'+
       (Math.min(view.capacity??3,4))+'" required></label>':lesson?studentPicker():'')+
     (kind==='一對二'?select('一對二課卡持有人','pairMode',[
@@ -1126,7 +1126,7 @@ function coachStudentDetails(member) {
 function showCalendarBooking(item,mode) {
   const withRoster=mode==='desk'||(isClass(item.kind)&&item.coach===view.coach);
   const people=item.kind==='場租'?[item.member]:item.students??[];
-  const names=item.registryMember?'<p>'+escapeHtml(item.registryName)+'</p>':withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
+  const names=item.registryMember?'<p>'+escapeHtml(item.registryName)+(item.payment==='pos-cash'?' · POS 收現':'')+'</p>':withRoster&&people.length?'<ul>'+people.map(member=>'<li>'+
     (signedInDesk?members[member]:mode==='desk'?'<button type="button" data-calendar-member="'+member+'">'+members[member]+'</button>':
       coachStudentDetails(member))+
     '</li>').join('')+'</ul>':'';
@@ -1467,12 +1467,12 @@ function renderSchedule(mode) {
     const title=bookingKindLabel(item.kind)+(item.cancelledAt?' · '+(item.cancellationReason||'已取消'):'');
     const heading=mode==='desk'?'<details class="schedule-entry" data-schedule-entry="'+item.id+'"'+(openEntries.has(item.id)?' open':'')+'><summary><time>'+time+'</time> <strong>'+title+
       (item.kind==='場租'?' · '+escapeHtml(item.registryName||members[item.member]||''):isClass(item.kind)&&item.coach!==undefined?' · '+memberCoachLabel(item):'')+
-      (item.cancelledAt?' · '+courts[item.court]:'')+
+      (item.payment==='pos-cash'?' · POS 收現':'')+(item.cancelledAt?' · '+courts[item.court]:'')+
       '</strong></summary><div class="schedule-entry-body">':
       '<div class="row"><strong>'+title+' · '+courts[item.court]+'</strong><p>'+item.date+'　'+time+'</p>';
     return heading+
       (item.cancelledAt?'<p>取消時間 '+item.cancelledAt.replace('T',' ').slice(0,16)+
-        (item.kind==='場租'?' · 退回 '+item.refundedPoints+' 點':item.cancellationReason==='未成班'?' · 已退回報名點數':'')+'</p>':'')+
+        (item.payment==='pos-cash'?' · 未扣券':item.kind==='場租'?' · 退回 '+item.refundedPoints+' 點':item.cancellationReason==='未成班'?' · 已退回報名點數':'')+'</p>':'')+
       (item.groupAbsences?.length?'<p>請假：'+item.groupAbsences.map(entry=>members[entry.member]+
         (entry.chargedLessons?'（已扣 1 堂）':'（未扣堂）')).join('、')+'</p>':'')+
       (!item.cancelledAt&&item.kind==='彈性團班'&&item.flexEnrollments?.some(entry=>entry.cancelledAt)?
@@ -1483,7 +1483,7 @@ function renderSchedule(mode) {
         item.students.map(coachStudentDetails).join(''):'<p>'+item.students.map(id=>members[id]).join('、')+'</p>'):'')+
       (item.pairRepresentative?'<p>兩人上課 · 由代表帳戶扣 1 堂</p>':'')+
       (item.charged?'<p>已扣堂：'+item.charged.map(id=>members[id]).join('、')+'</p>':'')+
-      (item.kind==='場租'?'<p>'+ (item.payment==='plan'?'會員方案':isTopUpPayment(item.payment)?'儲值點數':'計次券')+'</p>':'')+
+      (item.kind==='場租'?'<p>'+ (item.payment==='pos-cash'?'POS 收現（未扣券）':item.payment==='plan'?'會員方案':isTopUpPayment(item.payment)?'儲值點數':'計次券')+'</p>':'')+
       (cancel?'<button data-cancel="'+item.id+'">'+(refund?'取消並退 '+refund+' 點':originalCost(item)?'取消預約（不退點）':'取消預約')+'</button>':'')+
       (future&&mode==='desk'&&item.kind==='彈性團班'?deskFlexBookingForm(item):'')+
       (future&&mode!=='member'&&isGroup(item.kind)?groupCancellationControls(item):'')+
@@ -1833,17 +1833,17 @@ function renderRegistryMatches(query,list,detail) {
   const eligible=selected.tickets.map((ticket,index)=>[index,ticket]).filter(([,ticket])=>
     (/^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())||
      ticket.ticket.trim()==='會員盃獨家優惠'||membershipTicketIds.has(ticket.product))&&Number(ticket.remaining)>0);
-  if(draft&&eligible.length) {
+  if(draft) {
     add('h3','代訂球位');
     const form=document.createElement('form');
     form.dataset.registryBooking=selected.phone;
     form.innerHTML=
-      '<label class="wide">扣點計次券<select name="ticket" required></select></label>'+
+      '<label class="wide">付款方式<select name="ticket" required></select></label>'+
       select('球道','court',indexed(courts).slice(0,2),draft?.court)+
       '<label>日期<input type="date" name="date" value="'+(draft?.date||taipei(new Date()))+'" required></label>'+
       select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),draft?.start??13)+
       '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="'+(draft?.hours??1)+'" required></label>'+
-      '<button class="primary" type="submit">代訂並扣次</button>';
+      '<button class="primary" type="submit">確認代訂</button><p class="wide hint" data-pos-info hidden>請在 POS 核對優惠資格及價格並收現。此處只記錄預約，不扣券，也不會自動收款。</p>';
     if(eligible.some(([,ticket])=>ticket.ticket.trim()==='會員盃獨家優惠')) {
       const hint=document.createElement('small');
       hint.textContent='會員盃獨家優惠每次抵 30 分鐘，開放打位每小時扣 2 次。';
@@ -1866,21 +1866,23 @@ function renderRegistryMatches(query,list,detail) {
         option.disabled=short;
         choices.push(option);
       }
-      const available=choices.some(option=>!option.disabled);
-      fields.ticket.replaceChildren(...choices);
-      if(choices.length>1||!available) {
-        const hint=available?'請選擇要扣點的券':'沒有可用且餘額足夠的券';
-        fields.ticket.prepend(new Option(hint,''));
-        fields.ticket.value=choices.some(option=>!option.disabled&&option.value===previous)?previous:'';
-      }
-      form.querySelector('button[type="submit"]').disabled=!available;
+      fields.ticket.replaceChildren(new Option('請選擇付款方式',''),
+        new Option('POS 收現（含限定優惠，不扣券）','pos-cash'),...choices);
+      fields.ticket.value=previous==='pos-cash'||choices.some(o=>!o.disabled&&o.value===previous)?previous:'';
+      updatePayment();
     }
+    function updatePayment() {
+      const pos=fields.ticket.value==='pos-cash';
+      form.querySelector('[data-pos-info]').hidden=!pos;
+      const submit=form.querySelector('button[type="submit"]');
+      submit.disabled=!fields.ticket.value;
+      submit.textContent=pos?'確認代訂 · POS 收現，不扣券':fields.ticket.value?'確認代訂並扣券':'請先選擇付款方式';
+    }
+    fields.ticket.addEventListener('change',updatePayment);
     fields.date.addEventListener('input',updateTicketChoices);
     fields.hours.addEventListener('input',updateTicketChoices);
     updateTicketChoices();
     panel.append(form);
-  } else if(draft) {
-    add('p','這位會員目前沒有可用於場地預約且有剩餘時數的計次券。');
   }
   const history=document.createElement('details');
   const historyLabel=document.createElement('summary');
@@ -1894,7 +1896,7 @@ function renderRegistryMatches(query,list,detail) {
     const row=document.createElement('div');
     row.className='row';
     row.textContent=item.date+' '+clock(item.start)+'–'+clock(item.end)+' · '+courts[item.court]+
-      (item.cancelledAt?' · 已取消，退回 '+item.refundedPoints+' 次':' · 已扣 '+item.cost+' 次');
+      (item.payment==='pos-cash'?' · POS 收現，未扣券'+(item.cancelledAt?' · 已取消':''):item.cancelledAt?' · 已取消，退回 '+item.refundedPoints+' 次':' · 已扣 '+item.cost+' 次');
     if(draft&&!item.cancelledAt&&at(item.date,item.start)>Date.now()) {
       const cancel=document.createElement('button');
       cancel.type='button';
@@ -1943,7 +1945,7 @@ async function submitRegistryBooking(body) {
     registryBookingIds.delete(body.phone);
     registrySearch.query='';
     renderMemberLookup();
-    announce(body.action==='cancel'?'已取消預約。':'代訂成功，已扣除計次券。');
+    announce(body.action==='cancel'?'已取消預約。':body.payment==='pos-cash'?'代訂成功，未扣券。請在 POS 完成收現。':'代訂成功，已扣除計次券。');
   }
 }
 get('member-lookup-detail').addEventListener('submit',async event=>{
@@ -2010,18 +2012,19 @@ get('member-lookup-detail').addEventListener('submit',async event=>{
   if(!phone||role()!=='desk'||pending) return;
   event.preventDefault();
   const {date,ticket,court,start,hours}=Object.fromEntries(new FormData(form));
-  if(!ticket) return announce('請選擇要扣點的券。');
+  if(!ticket) return announce('請選擇付款方式。');
   const draft=[date,ticket,court,start,hours].join('/');
   const previous=registryBookingIds.get(phone);
   const id=previous?.draft===draft?previous.id:crypto.randomUUID();
   registryBookingIds.set(phone,{id,draft});
-  submitRegistryBooking({action:'book',phone,id,date,ticket:Number(ticket),court:Number(court),
+  submitRegistryBooking({action:'book',phone,id,date,...(ticket==='pos-cash'?{payment:ticket}:{ticket:Number(ticket)}),court:Number(court),
     start:Number(start),hours:Number(hours)});
 });
 get('member-lookup-detail').addEventListener('click',event=>{
   const button=event.target.closest('[data-registry-cancel]');
   if(!button||pending||role()!=='desk') return;
-  if(confirm('確定取消這筆球位預約？距開始至少 24 小時會退回原券。')) {
+  const pos=state.items.some(item=>item.id===button.dataset.registryCancel&&item.payment==='pos-cash');
+  if(confirm(pos?'確定取消 POS 收現預約？若已收款，請另至 POS 處理退款。':'確定取消這筆球位預約？距開始至少 24 小時會退回原券。')) {
     submitRegistryBooking({action:'cancel',phone:button.dataset.phone,id:button.dataset.registryCancel});
   }
 });
@@ -2227,10 +2230,10 @@ function reportData() {
   if(reportFilters.kind==='schedule') {
     const items=state.items.filter(item=>inRange(item.date)).sort((a,b)=>a.date.localeCompare(b.date)||a.start-b.start);
     return {
-      filename:'預約紀錄', headers:['預約編號','日期','開始','結束','球位／場地','類型','教練','會員／學員','狀態','時數'],
+      filename:'預約紀錄', headers:['預約編號','日期','開始','結束','球位／場地','類型','教練','會員／學員','狀態','時數','付款方式'],
       rows:items.map(item=>[item.id,item.date,clock(item.start),clock(item.end),courts[item.court],bookingKindLabel(item.kind),
         coaches[item.coach]||'',item.kind==='場租'?(item.registryName||members[item.member]):(item.students||[]).map(id=>members[id]).join('、'),
-        bookingStatus(item,Date.now()),item.end-item.start]),
+        bookingStatus(item,Date.now()),item.end-item.start,item.payment==='pos-cash'?'POS 收現':item.payment==='registry-ticket'?'扣券':'']),
       summary:'共 '+items.length+' 筆 · 含取消 '+items.filter(item=>item.cancelledAt).length+' 筆'
     };
   }

@@ -94,14 +94,21 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
 
     if body.get("action") != "book":
         return 400, "請選擇預約或取消。"
+    payment = body.get("payment", "registry-ticket")
+    pos = payment == "pos-cash"
+    if payment not in ("registry-ticket", "pos-cash") or (pos and (self_service or "ticket" in body)):
+        return 400, "請確認付款方式。"
     if existing:
+        if existing.get("payment") != payment:
+            return 409, "這筆預約已有其他付款方式，請重新查詢。"
         return 200, None
     try:
         day = date.fromisoformat(body["date"])
-        court, start, hours, index = (body[key] for key in ("court", "start", "hours", "ticket"))
-        if any(type(value) is not int for value in (court, start, hours, index)):
+        court, start, hours = (body[key] for key in ("court", "start", "hours"))
+        index = body.get("ticket")
+        if any(type(value) is not int for value in (court, start, hours)):
             raise ValueError
-        if not 1 <= hours <= 8 or not 0 <= index < len(member["tickets"]):
+        if not 1 <= hours <= 8 or (not pos and (type(index) is not int or not 0 <= index < len(member["tickets"]))):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         return 400, "請確認球道、日期、時段和票券。"
@@ -115,21 +122,24 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
         return 409, "請選擇球道營業時間內的整點時段。"
     if self_service and datetime.combine(day, time(start), TAIPEI) <= now:
         return 409, "請選擇尚未開始的時段。"
-    for i, ticket, balance, cost in rental_ticket_choices(member, day, base_cost):
-        if i == index:
-            break
-    else:
-        return 409, "所選計次券在預約當天無法使用，請重新選券。"
-    if balance < cost:
-        return 409, "所選計次券餘額不足，請改選其他券或縮短時數。"
+    cost = 0
+    if not pos:
+        for i, ticket, balance, cost in rental_ticket_choices(member, day, base_cost):
+            if i == index:
+                break
+        else:
+            return 409, "所選計次券在預約當天無法使用，請重新選券。"
+        if balance < cost:
+            return 409, "所選計次券餘額不足，請改選其他券或縮短時數。"
     if any(not item.get("cancelledAt") and item["date"] == day.isoformat()
            and item["court"] == court and start < item["end"] and end > item["start"]
            and (self_service or item["kind"] != "暫停自助預約") for item in items):
         return 409, "所選球道已有排程，請改選時段。"
-    ticket["remaining"] = str(balance - cost)
+    if not pos:
+        ticket["remaining"] = str(balance - cost)
     items.append(dict(id=booking_id, kind="場租", date=day.isoformat(), court=court, start=start, end=end,
-                      registryMember=source_id, registryTicket=index, registryAllocations=[[index, cost]], registryName=member["name"],
-                      cost=cost, payment="registry-ticket", bookingSource="member" if self_service else "desk",
+                      registryMember=source_id, registryTicket=index, registryAllocations=[] if pos else [[index, cost]], registryName=member["name"],
+                      cost=cost, payment=payment, bookingSource="member" if self_service else "desk",
                       recordedAt=now.isoformat(timespec="seconds")))
     return 200, None
 

@@ -140,9 +140,9 @@ PAGE = """<!doctype html>
 {% if rentals %}<section class="panel"><h2>即將到來的球位預約</h2>
 {% for item in rentals %}<form method="post" action="{{ submit_url }}" class="row">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="cancel">
-<input type="hidden" name="id" value="{{ item.id }}"><p>{{ item.date }} · {{ item.court }} · {{ item.start }}–{{ item.end }}</p>
+<input type="hidden" name="id" value="{{ item.id }}"><p>{{ item.date }} · {{ item.court }} · {{ item.start }}–{{ item.end }}{% if item.pos %} · POS 收現，未扣券。如已付款，取消後請聯絡櫃檯。{% endif %}</p>
 <div><button type="submit">取消預約</button></div></form>{% endfor %}
-<p>開始前至少 24 小時取消，額度會退回原券。</p></section>{% endif %}
+<p>使用計次券的預約於開始前至少 24 小時取消，額度會退回原券。</p></section>{% endif %}
 {% endif %}{% endif %}
 </div>
 </section></main></body></html>"""
@@ -374,7 +374,7 @@ def booking():
                                               - len(item.get("students", []))),
                                 mine=active_flex(item, source_id) is not None))
         if source_id and item.get("registryMember") == source_id and item.get("kind") == "場租" and begins(item) > now:
-            rentals.append(dict(id=item["id"], date=item["date"], court=COURTS[item["court"]],
+            rentals.append(dict(pos=item.get("payment") == "pos-cash", id=item["id"], date=item["date"], court=COURTS[item["court"]],
                                 start=clock(item["start"]), end=clock(item["end"])))
     tickets, times = rental_options(items, member, day, court, hours, now)
     success = {"booked": "預約成功。", "cancelled": "預約已取消。"}.get(request.args.get("result")) if not error else None
