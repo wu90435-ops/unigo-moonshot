@@ -1821,18 +1821,53 @@ function renderRegistryMatches(query,list,detail) {
   }
   const owner='legacy:'+selected.phone;
   const eligible=selected.tickets.map((ticket,index)=>[index,ticket]).filter(([,ticket])=>
-    (/^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())||membershipTicketIds.has(ticket.product))&&Number(ticket.remaining)>0);
+    (/^(20|40|60|100)\s*小時\s*\/\s*一年(?:半)?$/.test(ticket.ticket.trim())||
+     ticket.ticket.trim()==='會員盃獨家優惠'||membershipTicketIds.has(ticket.product))&&Number(ticket.remaining)>0);
   if(draft&&eligible.length) {
     add('h3','代訂球位');
     const form=document.createElement('form');
     form.dataset.registryBooking=selected.phone;
     form.innerHTML=
-      select('計次券','ticket',[[eligible[0][0],'依到期日優先扣點']])+
+      '<label class="wide">扣點計次券<select name="ticket" required></select></label>'+
       select('球道','court',indexed(courts).slice(0,2),draft?.court)+
       '<label>日期<input type="date" name="date" value="'+(draft?.date||taipei(new Date()))+'" required></label>'+
       select('開始時間','start',Array.from({length:10},(_,i)=>[i+11,clock(i+11)]),draft?.start??13)+
       '<label>時數<input type="number" name="hours" min="1" max="8" step="1" value="'+(draft?.hours??1)+'" required></label>'+
       '<button class="primary" type="submit">代訂並扣次</button>';
+    if(eligible.some(([,ticket])=>ticket.ticket.trim()==='會員盃獨家優惠')) {
+      const hint=document.createElement('small');
+      hint.textContent='會員盃獨家優惠每次抵 30 分鐘，開放打位每小時扣 2 次。';
+      form.elements.ticket.after(hint);
+    }
+    const fields=form.elements;
+    function updateTicketChoices() {
+      const day=fields.date.value;
+      const previous=fields.ticket.value;
+      const choices=[];
+      for(const [index,ticket] of eligible) {
+        const expiry=String(ticket.expiry||'').trim().replaceAll('/','-').replace(/-(\d)(?=-|$)/g,'-0$1');
+        if(!day||!expiry||expiry<day||ticket.valid_from>day) continue;
+        const cup=ticket.ticket.trim()==='會員盃獨家優惠';
+        const cost=fields.hours.valueAsNumber*(cup?2:1);
+        const unit=cup?' 次':' 點';
+        const short=Number(ticket.remaining)<cost;
+        const label=ticket.ticket.trim()+' · 扣 '+cost+unit+' · 剩 '+ticket.remaining+unit+' · '+expiry+' 到期 · 第 '+(index+1)+' 張';
+        const option=new Option(label+(short?'（餘額不足）':''),String(index));
+        option.disabled=short;
+        choices.push(option);
+      }
+      const available=choices.some(option=>!option.disabled);
+      fields.ticket.replaceChildren(...choices);
+      if(choices.length>1||!available) {
+        const hint=available?'請選擇要扣點的券':'沒有可用且餘額足夠的券';
+        fields.ticket.prepend(new Option(hint,''));
+        fields.ticket.value=choices.some(option=>!option.disabled&&option.value===previous)?previous:'';
+      }
+      form.querySelector('button[type="submit"]').disabled=!available;
+    }
+    fields.date.addEventListener('input',updateTicketChoices);
+    fields.hours.addEventListener('input',updateTicketChoices);
+    updateTicketChoices();
     panel.append(form);
   } else if(draft) {
     add('p','這位會員目前沒有可用於場地預約且有剩餘時數的計次券。');
@@ -1965,6 +2000,7 @@ get('member-lookup-detail').addEventListener('submit',async event=>{
   if(!phone||role()!=='desk'||pending) return;
   event.preventDefault();
   const {date,ticket,court,start,hours}=Object.fromEntries(new FormData(form));
+  if(!ticket) return announce('請選擇要扣點的券。');
   const draft=[date,ticket,court,start,hours].join('/');
   const previous=registryBookingIds.get(phone);
   const id=previous?.draft===draft?previous.id:crypto.randomUUID();

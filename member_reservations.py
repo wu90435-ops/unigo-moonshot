@@ -12,7 +12,7 @@ from flask import Blueprint, redirect, render_template_string, request, url_for
 from psycopg import Error as DatabaseError
 
 from line_login import MEMBER_COOKIE, member_history, court_display_text
-from member_booking import MEMBER_COURT_RATES, apply_member_booking, rental_allocations
+from member_booking import CUP_TICKET, MEMBER_COURT_RATES, apply_member_booking, rental_ticket_choices
 from server import COURSE_POINTS, FLEX_DAYS, TAIPEI, append_booking_history, booking_snapshots, booking_store
 
 
@@ -106,13 +106,16 @@ PAGE = """<!doctype html>
 <div class="rental-filter-submit"><button type="submit">更新時段</button></div>
 </form>
 {% if member and tickets %}
-<label>預約球位方式<select form="rental-confirm" name="ticket" required>{% for index, label in tickets %}
-<option value="{{ index }}">{{ label }}</option>{% endfor %}</select></label>
+<label class="wide">扣點計次券<select form="rental-confirm" name="ticket" required>
+{% if tickets|length > 1 %}<option value="">請選擇要扣點的券</option>{% endif %}
+{% for index, label, enough in tickets %}
+<option value="{{ index }}" {% if not enough %}disabled{% endif %}>{{ label }}{% if not enough %}（餘額不足）{% endif %}</option>
+{% endfor %}</select></label>
 {% else %}
 <label>預約球位方式<select disabled><option>{{ '沒有適用計次券' if member else '計次券（需登入）' }}</option></select></label>
 {% endif %}
 </div>
-<p class="rental-cost">開放打位A、開放打位B 每小時 1 點，VIP 每小時 3 點。此次預約扣 <strong>{{ cost }} 點</strong>。</p>
+<p class="rental-cost">開放打位每小時 1 點，VIP 每小時 3 點。會員盃獨家優惠每次抵 30 分鐘，按每點 2 次換算。</p>
 {% if times %}
 <form id="rental-confirm" method="post" action="{{ submit_url }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="book">
@@ -126,13 +129,13 @@ PAGE = """<!doctype html>
 {% endfor %}
 </div>
 </fieldset>
-{% if member and tickets and slots %}
-<div class="wide"><button class="primary rental-confirm" type="submit">確認預約 · 扣 {{ cost }} 點</button></div>
+{% if member and can_pay and slots %}
+<div class="wide"><button class="primary rental-confirm" type="submit">確認預約並扣券</button></div>
 {% endif %}</form>
 {% endif %}
 {% if not slots %}<p>所選日期及時數沒有空位，請換一天或調整時數。</p>{% endif %}
 {% if not member %}<p><a href="/member/line">LINE 登入與綁定</a>後可送出預約。</p>
-{% elif not tickets %}<p>可先選時段查看。所選日期沒有適用且餘額足夠的計次券，暫時無法送出。</p>{% endif %}
+{% elif not can_pay %}<p>可先選時段查看。所選日期沒有適用且餘額足夠的計次券，暫時無法送出。</p>{% endif %}
 </section>
 {% if rentals %}<section class="panel"><h2>即將到來的球位預約</h2>
 {% for item in rentals %}<form method="post" action="{{ submit_url }}" class="row">
@@ -246,9 +249,13 @@ def reserve_flex(state, member, source_id, form, now):
 
 
 def rental_options(items, member, day, court, hours, now):
-    cost = hours * MEMBER_COURT_RATES[court]
-    allocations = rental_allocations(member, day, cost)
-    tickets = [(allocations[0][0], "依到期日優先扣點")] if allocations else []
+    base_cost = hours * MEMBER_COURT_RATES[court]
+    tickets = []
+    for index, ticket, balance, cost in rental_ticket_choices(member, day, base_cost):
+        label = ticket["ticket"].strip()
+        unit = "次" if label == CUP_TICKET else "點"
+        description = f"{label} · 扣 {cost} {unit} · 剩 {balance} {unit} · {ticket['expiry']} 到期 · 第 {index + 1} 張"
+        tickets.append((index, description, balance >= cost))
     if day.weekday() == 6:
         return tickets, []
     opening, closing = (11, 19) if day.weekday() == 5 else (13, 21)
@@ -292,7 +299,6 @@ def booking():
     except ValueError:
         return redirect(url_for(".booking", view=view), 303)
     context = dict(view=view, day=day, today=today, hours=hours, court=court, member=None,
-                   cost=hours * MEMBER_COURT_RATES[court],
                    rental_courts=[(index, COURTS[index]) for index in MEMBER_COURT_RATES],
                    submit_url=url_for(".booking", view=view, day=day, hours=hours, court=court))
     token = request.cookies.get(MEMBER_COOKIE)
@@ -373,5 +379,5 @@ def booking():
     tickets, times = rental_options(items, member, day, court, hours, now)
     success = {"booked": "預約成功。", "cancelled": "預約已取消。"}.get(request.args.get("result")) if not error else None
     context.update(available=True, member=bool(linked), csrf=csrf, new_id=uuid4(), classes=classes, rentals=rentals, tickets=tickets,
-                   times=times, slots=any(is_open for _, _, is_open in times))
+                   can_pay=any(enough for _, _, enough in tickets), times=times, slots=any(is_open for _, _, is_open in times))
     return render_template_string(PAGE, error=error, success=success, **context), status

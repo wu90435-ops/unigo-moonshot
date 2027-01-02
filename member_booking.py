@@ -8,12 +8,13 @@ from uuid import UUID
 from server import TAIPEI
 
 
+CUP_TICKET = "會員盃獨家優惠"
 MEMBER_COURT_RATES = {0: 1, 1: 1, 2: 3}
 
 
 def ticket_days(ticket):
     label = str(ticket.get("ticket", "")).strip()
-    if ticket.get("product") in ("monthly-6", "quarterly-8", "monthly-10"):
+    if label == CUP_TICKET or ticket.get("product") in ("monthly-6", "quarterly-8", "monthly-10"):
         return ticket_expiry(ticket.get("expiry"))
     if not re.fullmatch(r"(?:20|40|60|100)\s*小時\s*/\s*一年(?:半)?", label):
         return None
@@ -29,21 +30,16 @@ def ticket_expiry(value):
         return None
 
 
-def rental_allocations(member, day, cost):
-    lots = []
-    for i, t in enumerate(member.get("tickets") or []):
-        end = ticket_days(t)
-        if end and end >= day and str(t.get("valid_from") or "") <= day.isoformat() and str(t.get("remaining")).isascii() and str(t.get("remaining")).isdigit():
-            lots.append((end, i, int(t["remaining"])))
-    allocations = []
-    for _, i, balance in sorted(lots):
-        use = min(cost, balance)
-        if use:
-            allocations.append([i, use])
-            cost -= use
-        if not cost:
-            return allocations
-    return []
+def rental_ticket_choices(member, day, base_cost):
+    for index, ticket in enumerate(member.get("tickets") or []):
+        end = ticket_days(ticket)
+        remaining = str(ticket.get("remaining"))
+        if not end or end < day or str(ticket.get("valid_from") or "") > day.isoformat():
+            continue
+        if remaining.isascii() and remaining.isdigit() and int(remaining) > 0:
+            half_hour = ticket["ticket"].strip() == CUP_TICKET
+            cost = base_cost * 2 if half_hour else base_cost
+            yield index, ticket, int(remaining), cost
 
 
 def extend_ticket_expiry(member, index, expected, expiry, reason, now):
@@ -112,25 +108,27 @@ def apply_member_booking(state, member, source_id, body, now, *, self_service=Fa
     rates = MEMBER_COURT_RATES if self_service else {0: 1, 1: 1}
     if court not in rates:
         return 409, "所選場地不適用這張計次券。"
-    cost = hours * rates[court]
+    base_cost = hours * rates[court]
     opening, closing = (11, 19) if day.weekday() == 5 else (13, 21)
     end = start + hours
     if day.weekday() == 6 or not opening <= start < end <= closing:
         return 409, "請選擇球道營業時間內的整點時段。"
     if self_service and datetime.combine(day, time(start), TAIPEI) <= now:
         return 409, "請選擇尚未開始的時段。"
-    allocations = rental_allocations(member, day, cost)
-    if not allocations:
-        return 409, "預約當天有效的球位點數不足。"
+    for i, ticket, balance, cost in rental_ticket_choices(member, day, base_cost):
+        if i == index:
+            break
+    else:
+        return 409, "所選計次券在預約當天無法使用，請重新選券。"
+    if balance < cost:
+        return 409, "所選計次券餘額不足，請改選其他券或縮短時數。"
     if any(not item.get("cancelledAt") and item["date"] == day.isoformat()
            and item["court"] == court and start < item["end"] and end > item["start"]
            and (self_service or item["kind"] != "暫停自助預約") for item in items):
         return 409, "所選球道已有排程，請改選時段。"
-    for i, used in allocations:
-        ticket = member["tickets"][i]
-        ticket["remaining"] = str(int(ticket["remaining"]) - used)
+    ticket["remaining"] = str(balance - cost)
     items.append(dict(id=booking_id, kind="場租", date=day.isoformat(), court=court, start=start, end=end,
-                      registryMember=source_id, registryTicket=allocations[0][0], registryAllocations=allocations, registryName=member["name"],
+                      registryMember=source_id, registryTicket=index, registryAllocations=[[index, cost]], registryName=member["name"],
                       cost=cost, payment="registry-ticket", bookingSource="member" if self_service else "desk",
                       recordedAt=now.isoformat(timespec="seconds")))
     return 200, None
